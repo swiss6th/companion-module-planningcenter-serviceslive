@@ -231,7 +231,8 @@ module.exports = {
 						self.controlLive(choice.serviceTypeId, choice.planId, direction)
 					})
 					.catch(function (message) {
-						self.log('error', `Error going to ${direction === 'next' ? 'Next' : 'Previous'} Item: ` + message)
+						const what = { next: 'going to Next Item', previous: 'going to Previous Item', reset: 'Resetting Live Times' }
+						self.log('error', `Error ${what[direction]}: ` + message)
 						self.updateStatus(InstanceStatus.UnknownError, message)
 					})
 			} catch (message) {
@@ -257,6 +258,77 @@ module.exports = {
 			options: [abandonOption],
 			callback: async function (event) {
 				await controlNextPlanAnyServiceType(event, 'previous')
+			},
+		}
+
+		actions.takecontrol_anyservicetype = {
+			name: 'Take Control of Next Plan (Any Service Type)',
+			description:
+				'Takes control of the plan that is running in LIVE right now, or the next plan to start, across every Service Type, without advancing it.',
+			options: [abandonOption],
+			callback: async function (event) {
+				try {
+					const choice = await self.getNextPlanAnyServiceType('next', {
+						abandonMinutes: event.options.abandonMinutes,
+					})
+
+					self.lastServiceTypeId = choice.serviceTypeId
+					self.lastPlanId = choice.planId
+
+					self
+						.takeControl(choice.serviceTypeId, choice.planId)
+						.then(function () {
+							self.updateStatus(InstanceStatus.Ok)
+							self.getTeamPositions()
+							self.checkVariables()
+							self.startInterval()
+						})
+						.catch(function (message) {
+							self.log('error', 'Error taking control: ' + message)
+							self.updateStatus(InstanceStatus.UnknownError, message)
+						})
+				} catch (message) {
+					self.log('error', 'Error finding the next plan across all Service Types: ' + message)
+					self.updateStatus(InstanceStatus.UnknownError, String(message))
+				}
+			},
+		}
+
+		actions.releasecontrol_anyservicetype = {
+			name: 'Release Control of Next Plan (Any Service Type)',
+			description:
+				'Releases control of the plan that is running in LIVE right now. If none is running, releases a service that ended within the last hour; otherwise the next plan scheduled to start.',
+			options: [abandonOption],
+			callback: async function (event) {
+				try {
+					// Uses the "previous" rules so a service that just ended is the one released.
+					const choice = await self.getNextPlanAnyServiceType('previous', {
+						abandonMinutes: event.options.abandonMinutes,
+					})
+
+					self
+						.releaseControl(choice.serviceTypeId, choice.planId)
+						.then(function () {
+							self.updateStatus(InstanceStatus.Ok)
+						})
+						.catch(function (message) {
+							self.log('error', 'Error releasing control: ' + message)
+							self.updateStatus(InstanceStatus.UnknownError, message)
+						})
+				} catch (message) {
+					self.log('error', 'Error finding the next plan across all Service Types: ' + message)
+					self.updateStatus(InstanceStatus.UnknownError, String(message))
+				}
+			},
+		}
+
+		actions.resetLiveTimes_anyservicetype = {
+			name: 'Reset Live Times of Next Plan (Any Service Type)',
+			description:
+				'Resets the LIVE times of the plan that is running right now, or, if none is running, the next plan scheduled to start. A service that has already ended is never chosen, so its recorded times are kept.',
+			options: [abandonOption],
+			callback: async function (event) {
+				await controlNextPlanAnyServiceType(event, 'reset')
 			},
 		}
 
