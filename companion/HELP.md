@@ -34,6 +34,19 @@ Add an action to a button and choose the PCO Plan you wish to control.
 - Take Control of Next Plan in Selected Service Type
 - Release Control of Next Plan in Selected Service Type
 - Set Plan Id to poll for variables
+- Go to Next Item of Next Plan (Any Service Type)
+- Go to Previous Item of Next Plan (Any Service Type)
+- Set Plan for Polling to Next Plan (Any Service Type)
+
+**"Any Service Type" actions**
+
+These look at every Service Type this instance has loaded (all of them, or only those in the Parent Folder / Service Type set in the config) and pick the plan to control automatically:
+
+1. If a service is running in LIVE right now (started but not yet advanced past its last item), that plan is used, even if it is running past the next service's start time. If more than one is running, the most recently started one is used.
+2. For _Previous_ only: if nothing is running, a service that ended in the last hour is used, so you can step back into a service you ended by mistake.
+3. Otherwise, the plan with the next service time that hasn't started yet is used.
+
+Only **service** times count; rehearsal and other times are ignored. Always press _Next_ after the last item so the service is marked as ended in LIVE (this also records the last item's length). A service that is never ended is ignored once it is more than 60 minutes past its scheduled end (adjustable per action).
 
 **Available Variables:**
 

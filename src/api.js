@@ -6,6 +6,8 @@ const baseAPIUrl = 'https://api.planningcenteronline.com/services/v2'
 
 const { Jimp } = require('jimp')
 
+const { buildCandidates, selectPlan } = require('./nextplan')
+
 module.exports = {
 	initPCOLive: function () {
 		let self = this
@@ -797,6 +799,49 @@ module.exports = {
 			self.log('error', 'Error getting Plan Id of service type: ' + error)
 			self.updateStatus(InstanceStatus.ConnectionFailure, 'Error getting next Plan Id by Service Type Id: ' + error)
 		}
+	},
+
+	/* Finds the plan to control across ALL loaded service types (see src/nextplan.js for the rules).
+	   Resolves to { planId, serviceTypeId, label, reason }. */
+	getNextPlanAnyServiceType: async function (direction, options = {}) {
+		let self = this
+
+		const serviceTypes = (self.currentState.internal.services_list || []).filter((s) => s.id && s.id !== '')
+		if (serviceTypes.length === 0) {
+			throw 'No Service Types loaded. Check the instance configuration.'
+		}
+
+		// Start from yesterday so a service that has already started (or is running late) is still returned.
+		const after = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+
+		const responses = await Promise.all(
+			serviceTypes.map(async (st) => {
+				const base = `${baseAPIUrl}/service_types/${st.id}/plans?include=plan_times&order=sort_date&per_page=5`
+				let response
+				try {
+					response = await self.doRest('GET', `${base}&filter=after&after=${after}`, {})
+				} catch (message) {
+					self.log('warn', `Could not get plans after ${after} for Service Type ${st.label}: ${message}. Trying future plans.`)
+					try {
+						response = await self.doRest('GET', `${base}&filter=future`, {})
+					} catch (message2) {
+						self.log('error', `Could not get plans for Service Type ${st.label}: ${message2}`)
+						response = null
+					}
+				}
+				return { serviceTypeId: st.id, serviceTypeName: st.label, response }
+			})
+		)
+
+		const candidates = buildCandidates(responses)
+		const choice = selectPlan(candidates, direction, Date.now(), options)
+
+		if (!choice) {
+			throw 'No upcoming or in-progress plan found in any Service Type.'
+		}
+
+		self.log('info', `Next plan (any Service Type) for "${direction}": ${choice.label} [${choice.reason}]`)
+		return choice
 	},
 
 	getServiceIdFromPlanId: function (planId) {

@@ -202,6 +202,86 @@ module.exports = {
 			},
 		}
 
+		// ---- Next plan across ALL service types ----
+
+		const abandonOption = {
+			type: 'number',
+			label: 'Ignore an unfinished service this many minutes after its scheduled end',
+			id: 'abandonMinutes',
+			default: 60,
+			min: 0,
+			max: 1440,
+			tooltip:
+				'A service that is still running in LIVE stays in control (even past the next service\'s start time) until this many minutes after its own scheduled end. After that, it is treated as forgotten and the next service is used instead.',
+		}
+
+		const controlNextPlanAnyServiceType = async function (event, direction) {
+			try {
+				const choice = await self.getNextPlanAnyServiceType(direction, {
+					abandonMinutes: event.options.abandonMinutes,
+				})
+
+				self.lastServiceTypeId = choice.serviceTypeId
+				self.lastPlanId = choice.planId
+
+				self
+					.takeControl(choice.serviceTypeId, choice.planId)
+					.then(function () {
+						self.updateStatus(InstanceStatus.Ok)
+						self.controlLive(choice.serviceTypeId, choice.planId, direction)
+					})
+					.catch(function (message) {
+						self.log('error', `Error going to ${direction === 'next' ? 'Next' : 'Previous'} Item: ` + message)
+						self.updateStatus(InstanceStatus.UnknownError, message)
+					})
+			} catch (message) {
+				self.log('error', 'Error finding the next plan across all Service Types: ' + message)
+				self.updateStatus(InstanceStatus.UnknownError, String(message))
+			}
+		}
+
+		actions.nextitem_anyservicetype = {
+			name: 'Go to Next Item of Next Plan (Any Service Type)',
+			description:
+				'Advances the plan that is running in LIVE right now, or, if none is running, the next plan scheduled to start, across every Service Type loaded by this instance.',
+			options: [abandonOption],
+			callback: async function (event) {
+				await controlNextPlanAnyServiceType(event, 'next')
+			},
+		}
+
+		actions.previousitem_anyservicetype = {
+			name: 'Go to Previous Item of Next Plan (Any Service Type)',
+			description:
+				'Goes back one item in the plan that is running in LIVE right now. If none is running, steps back into a service that ended within the last hour; otherwise uses the next plan scheduled to start.',
+			options: [abandonOption],
+			callback: async function (event) {
+				await controlNextPlanAnyServiceType(event, 'previous')
+			},
+		}
+
+		actions.setPlanIdForPolling_anyservicetype = {
+			name: 'Set Plan for Polling to Next Plan (Any Service Type)',
+			description:
+				'Points the variables/feedbacks at the plan that is running now, or the next plan to start, across every Service Type, without advancing it.',
+			options: [abandonOption],
+			callback: async function (event) {
+				try {
+					const choice = await self.getNextPlanAnyServiceType('next', {
+						abandonMinutes: event.options.abandonMinutes,
+					})
+					self.lastServiceTypeId = choice.serviceTypeId
+					self.lastPlanId = choice.planId
+					self.getTeamPositions()
+					self.checkVariables()
+					self.startInterval()
+				} catch (message) {
+					self.log('error', 'Error finding the next plan across all Service Types: ' + message)
+					self.updateStatus(InstanceStatus.UnknownError, String(message))
+				}
+			},
+		}
+
 		actions.nextitem_specific = {
 			name: 'Go to Next Item of a Specific Plan',
 			options: [
