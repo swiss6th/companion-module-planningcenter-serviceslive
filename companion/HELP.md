@@ -51,6 +51,19 @@ These look at every Service Type this instance has loaded (all of them, or only 
 
 Only **service** times count; rehearsal and other times are ignored. Always press _Next_ after the last item so the service is marked as ended in LIVE (this also records the last item's length). A service that is never ended is ignored once it is more than 60 minutes past its scheduled end (adjustable per action).
 
+### Pre-Service / Post-Service Triggers
+
+Two feedbacks can be used as **Trigger conditions** (Triggers → event _"On condition becoming true"_) to run a set of actions before and after your services:
+
+- **Pre-Service Time Reached (first service of a block)**: true for a few minutes starting at a set time before the first service of each block. Measure from the start of the first service, or from a named Rehearsal / Other time in the plan (e.g. 15 minutes before "Tech Call Time").
+- **Post-Service Time Reached (last service of a block)**: true for a few minutes starting at a set time after the last service of each block. Measure from the planned end, or from when the service was actually ended in LIVE. When using LIVE, you can set a fallback so it still fires if nobody ends the service in LIVE.
+
+A **block** is a group of services (from every Service Type this instance loads) with no more than the _Max gap between services_ (instance config, default 120 minutes) between one service's planned end and the next one's planned start. For example, services at 8:45 AM and 11:15 AM form one block and a 6:30 PM service forms another. That gives one pre-service trigger before 8:45, one post-service trigger after 11:15, then another pair around 6:30.
+
+The schedule is re-read from PCO every minute (or use the _Refresh Service Schedule_ action), and the conditions are checked every 10 seconds. These work even when polling is turned off.
+
+**Restart safety:** a condition only becomes true if its fire time passes while Companion (this connection) is running. Restarting Companion during a service, or inside the "Stay true for" window, will not run the trigger again. The catch: if Companion is off at the exact fire time, that trigger is skipped. To run it late instead, turn on _Catch up if Companion was off at the fire time_: if Companion starts within the "Stay true for" window, the trigger runs then. With catch-up on, a restart inside the window can run the trigger twice, so keep the window short. Changing this connection's config counts as a restart.
+
 **Available Variables:**
 
 - Organization Name
@@ -75,3 +88,5 @@ Only **service** times count; rehearsal and other times are ignored. Always pres
 - Last Controlled Service Type Name
 - Last Controlled Plan ID
 - Last Controlled Plan Name
+
+- Service Block (current or next): Plans, Date, First Service Start, Last Service Planned End, Number of Services

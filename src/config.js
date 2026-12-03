@@ -89,6 +89,25 @@ module.exports = {
 				isVisible: (configValues) => configValues.polling == true,
 			},
 			{
+				type: 'static-text',
+				id: 'info_sessions',
+				width: 12,
+				label: 'Pre-Service / Post-Service Triggers',
+				value:
+					'Services (from all Service Types) that are this close together are treated as one block, so the Pre-Service condition fires only before the first one and the Post-Service condition only after the last one.',
+			},
+			{
+				type: 'number',
+				id: 'sessionGap',
+				label: 'Max gap between services in the same block (minutes)',
+				tooltip:
+					'From the planned end of one service to the planned start of the next. E.g. with 120, services at 8:45 and 11:15 are one block, and a 6:30 PM service starts a new one.',
+				width: 4,
+				min: 0,
+				max: 1440,
+				default: 120,
+			},
+			{
 				type: 'checkbox',
 				id: 'verbose',
 				label: 'Enable Verbose Logging',

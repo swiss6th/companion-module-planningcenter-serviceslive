@@ -67,6 +67,12 @@ class PCOLiveInstance extends InstanceBase {
 		this.INTERVAL = null
 		this.ITEM_TIME_REMAINING_INTERVAL = null
 
+		this.moduleStartedAt = Date.now()
+		this.schedule = null // service blocks used by the Pre/Post-Service trigger feedbacks
+		this.NAMED_TIME_CHOICES = [] // names of Rehearsal/Other times seen in plans
+		this.SCHEDULE_REFRESH_INTERVAL = null
+		this.SCHEDULE_CHECK_INTERVAL = null
+
 		this.planItemNoteCategories = [] //array of plan item note categories for the current service type
 
 		this.scheduledPeople = [] //array of people scheduled to the current plan being controlled
@@ -93,6 +99,10 @@ class PCOLiveInstance extends InstanceBase {
 	async configUpdated(config) {
 		this.config = config
 
+		// Pre/Post-Service conditions only fire for fire times that pass after this moment,
+		// so a restart (or config change) never re-runs a trigger that already ran.
+		this.moduleStartedAt = Date.now()
+
 		this.initActions()
 		this.initFeedbacks()
 		this.initVariables()
@@ -110,11 +120,14 @@ class PCOLiveInstance extends InstanceBase {
 		this.lastPlanItemId = undefined
 
 		this.initPCOLive()
+
+		this.startScheduleInterval()
 	}
 
 	async destroy() {
 		//close out any connections
 		this.stopInterval()
+		this.stopScheduleInterval()
 
 		this.lastServiceTypeId = undefined
 		this.lastPlanId = undefined

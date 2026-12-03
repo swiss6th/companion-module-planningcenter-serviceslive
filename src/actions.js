@@ -354,6 +354,16 @@ module.exports = {
 			},
 		}
 
+		actions.refresh_schedule = {
+			name: 'Refresh Service Schedule (Pre/Post-Service Triggers)',
+			description:
+				'Re-reads plans from PCO for the Pre-Service / Post-Service conditions now. This also happens automatically every minute.',
+			options: [],
+			callback: async function () {
+				await self.refreshSchedule()
+			},
+		}
+
 		actions.nextitem_specific = {
 			name: 'Go to Next Item of a Specific Plan',
 			options: [

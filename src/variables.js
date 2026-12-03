@@ -31,6 +31,12 @@ module.exports = {
 			{ variableId: 'last_servicetype_name', name: 'Last Controlled Service Type Name' },
 			{ variableId: 'last_plan_id', name: 'Last Controlled Plan Id' },
 			{ variableId: 'last_plan_name', name: 'Last Controlled Plan Name' },
+
+			{ variableId: 'session_name', name: 'Service Block (current or next) - Plans' },
+			{ variableId: 'session_date', name: 'Service Block (current or next) - Date' },
+			{ variableId: 'session_first_service_start', name: 'Service Block (current or next) - First Service Start' },
+			{ variableId: 'session_last_service_end', name: 'Service Block (current or next) - Last Service Planned End' },
+			{ variableId: 'session_service_count', name: 'Service Block (current or next) - Number of Services' },
 		]
 
 		if (self.planItemNoteCategories.length > 0) {
@@ -180,6 +186,12 @@ module.exports = {
 			let variableObj = {}
 
 			variableObj.org_name = this.currentState.dynamicVariables.organization_name
+
+			variableObj.session_name = this.currentState.dynamicVariables.session_name
+			variableObj.session_date = this.currentState.dynamicVariables.session_date
+			variableObj.session_first_service_start = this.currentState.dynamicVariables.session_first_service_start
+			variableObj.session_last_service_end = this.currentState.dynamicVariables.session_last_service_end
+			variableObj.session_service_count = this.currentState.dynamicVariables.session_service_count
 
 			variableObj.plan_title = this.currentState.dynamicVariables.plan_title
 			variableObj.plan_series = this.currentState.dynamicVariables.plan_series

@@ -7,6 +7,15 @@ const baseAPIUrl = 'https://api.planningcenteronline.com/services/v2'
 const { Jimp } = require('jimp')
 
 const { buildCandidates, selectPlan } = require('./nextplan')
+const {
+	parsePlans,
+	namedTimeChoices,
+	buildSessions,
+	preServiceFireTime,
+	postServiceFireTime,
+	activeSession,
+	currentOrNextSession,
+} = require('./sessions')
 
 module.exports = {
 	initPCOLive: function () {
@@ -151,6 +160,9 @@ module.exports = {
 						self.updateStatus(InstanceStatus.ConnectionFailure, message)
 					})
 			}
+
+			// Service types are known now, so build the Pre/Post-Service schedule right away
+			self.refreshSchedule()
 
 			self.updateStatus(InstanceStatus.Ok)
 		} catch (error) {
@@ -806,6 +818,23 @@ module.exports = {
 	getNextPlanAnyServiceType: async function (direction, options = {}) {
 		let self = this
 
+		const responses = await self.fetchPlansAllServiceTypes(5)
+
+		const candidates = buildCandidates(responses)
+		const choice = selectPlan(candidates, direction, Date.now(), options)
+
+		if (!choice) {
+			throw 'No upcoming or in-progress plan found in any Service Type.'
+		}
+
+		self.log('info', `Next plan (any Service Type) for "${direction}": ${choice.label} [${choice.reason}]`)
+		return choice
+	},
+
+	/* Gets plans (with plan_times) from yesterday onward for every loaded service type. */
+	fetchPlansAllServiceTypes: async function (perPage) {
+		let self = this
+
 		const serviceTypes = (self.currentState.internal.services_list || []).filter((s) => s.id && s.id !== '')
 		if (serviceTypes.length === 0) {
 			throw 'No Service Types loaded. Check the instance configuration.'
@@ -814,9 +843,9 @@ module.exports = {
 		// Start from yesterday so a service that has already started (or is running late) is still returned.
 		const after = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
 
-		const responses = await Promise.all(
+		return Promise.all(
 			serviceTypes.map(async (st) => {
-				const base = `${baseAPIUrl}/service_types/${st.id}/plans?include=plan_times&order=sort_date&per_page=5`
+				const base = `${baseAPIUrl}/service_types/${st.id}/plans?include=plan_times&order=sort_date&per_page=${perPage}`
 				let response
 				try {
 					response = await self.doRest('GET', `${base}&filter=after&after=${after}`, {})
@@ -832,16 +861,101 @@ module.exports = {
 				return { serviceTypeId: st.id, serviceTypeName: st.label, response }
 			})
 		)
+	},
 
-		const candidates = buildCandidates(responses)
-		const choice = selectPlan(candidates, direction, Date.now(), options)
+	/* ---- Pre-Service / Post-Service trigger schedule ---- */
 
-		if (!choice) {
-			throw 'No upcoming or in-progress plan found in any Service Type.'
+	/* Re-reads plans from PCO and rebuilds the service blocks ("sessions"). */
+	refreshSchedule: async function () {
+		let self = this
+
+		if (self.scheduleRefreshing) return
+		self.scheduleRefreshing = true
+
+		try {
+			// Need every service in the next few days (and a running one from earlier today).
+			const responses = await self.fetchPlansAllServiceTypes(10)
+			const plans = parsePlans(responses)
+			const gap = self.config.sessionGap ?? 120
+
+			self.schedule = { plans, sessions: buildSessions(plans, gap), refreshedAt: Date.now() }
+
+			// Update the "Named Time" dropdown if the list of rehearsal/other time names changed
+			const choices = namedTimeChoices(plans)
+			if (JSON.stringify(choices) !== JSON.stringify(self.NAMED_TIME_CHOICES)) {
+				self.NAMED_TIME_CHOICES = choices
+				self.initFeedbacks()
+			}
+
+			self.updateScheduleState()
+		} catch (message) {
+			// Service types may simply not be loaded yet right after startup
+			if (self.config.verbose) {
+				self.log('debug', 'Could not refresh service schedule: ' + message)
+			}
+		} finally {
+			self.scheduleRefreshing = false
 		}
+	},
 
-		self.log('info', `Next plan (any Service Type) for "${direction}": ${choice.label} [${choice.reason}]`)
-		return choice
+	/* Updates the session variables and re-checks the Pre/Post-Service feedbacks. */
+	updateScheduleState: function () {
+		let self = this
+
+		const fmt = (ms) => (ms ? new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '')
+		const fmtDate = (ms) =>
+			ms ? new Date(ms).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) : ''
+
+		const session = currentOrNextSession(self.schedule?.sessions || [], Date.now())
+		const dv = self.currentState.dynamicVariables
+		dv.session_name = session ? session.label : ''
+		dv.session_date = session ? fmtDate(session.firstStart) : ''
+		dv.session_first_service_start = session ? fmt(session.firstStart) : ''
+		dv.session_last_service_end = session ? fmt(session.plannedEnd) : ''
+		dv.session_service_count = session ? session.services.length : ''
+
+		self.checkVariables()
+		self.checkFeedbacks('preservice_trigger', 'postservice_trigger')
+	},
+
+	/* Called by the Pre-Service feedback */
+	isPreServiceActive: function (options) {
+		let self = this
+		if (!self.schedule) return false
+		const fireAt = (session) => preServiceFireTime(session, self.schedule.plans, options)
+		return (
+			activeSession(self.schedule.sessions, Date.now(), fireAt, options.activeMinutes, self.moduleStartedAt, options.catchUp) !== null
+		)
+	},
+
+	/* Called by the Post-Service feedback */
+	isPostServiceActive: function (options) {
+		let self = this
+		if (!self.schedule) return false
+		const now = Date.now()
+		const fireAt = (session) => postServiceFireTime(session, now, options)
+		return (
+			activeSession(self.schedule.sessions, now, fireAt, options.activeMinutes, self.moduleStartedAt, options.catchUp) !== null
+		)
+	},
+
+	startScheduleInterval: function () {
+		let self = this
+		self.stopScheduleInterval()
+
+		self.refreshSchedule()
+		// Re-read PCO every minute (picks up plan changes and the LIVE end of a service)...
+		self.SCHEDULE_REFRESH_INTERVAL = setInterval(() => self.refreshSchedule(), 60 * 1000)
+		// ...and re-check the trigger conditions every 10 seconds
+		self.SCHEDULE_CHECK_INTERVAL = setInterval(() => self.updateScheduleState(), 10 * 1000)
+	},
+
+	stopScheduleInterval: function () {
+		let self = this
+		clearInterval(self.SCHEDULE_REFRESH_INTERVAL)
+		clearInterval(self.SCHEDULE_CHECK_INTERVAL)
+		self.SCHEDULE_REFRESH_INTERVAL = null
+		self.SCHEDULE_CHECK_INTERVAL = null
 	},
 
 	getServiceIdFromPlanId: function (planId) {

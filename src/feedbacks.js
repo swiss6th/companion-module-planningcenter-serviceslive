@@ -494,6 +494,132 @@ module.exports = {
 			},
 		}
 
+		// ---- Pre-Service / Post-Service trigger conditions ----
+
+		const namedTimeChoices =
+			self.NAMED_TIME_CHOICES && self.NAMED_TIME_CHOICES.length > 0
+				? self.NAMED_TIME_CHOICES
+				: [{ id: 'Tech Call Time', label: 'Tech Call Time' }]
+
+		const activeOption = {
+			type: 'number',
+			label: 'Stay true for (minutes)',
+			id: 'activeMinutes',
+			default: 5,
+			min: 1,
+			max: 120,
+			tooltip:
+				'How long the condition stays true after its fire time. A trigger set to "condition becomes true" runs once at the start of this window.',
+		}
+
+		const catchUpOption = {
+			type: 'checkbox',
+			label: 'Catch up if Companion was off at the fire time',
+			id: 'catchUp',
+			default: false,
+			tooltip:
+				'Off (recommended): the condition only becomes true if the fire time passes while Companion is running, so restarting Companion never runs the trigger twice, but a fire time missed while Companion was off is skipped. On: if Companion starts within the "Stay true for" window, the trigger runs late; it may run a second time if it had already run before the restart.',
+		}
+
+		feedbacks.preservice_trigger = {
+			type: 'boolean',
+			name: 'Pre-Service Time Reached (first service of a block)',
+			description:
+				'Becomes true at a set time before the FIRST service of each block of services (any Service Type). Use as a Trigger condition to run your pre-service actions.',
+			defaultStyle: {
+				color: colorWhite,
+				bgcolor: combineRgb(0, 153, 0),
+			},
+			options: [
+				{
+					type: 'dropdown',
+					label: 'Measure from',
+					id: 'anchor',
+					default: 'service',
+					choices: [
+						{ id: 'service', label: 'Start of the first service' },
+						{ id: 'named', label: 'A named Rehearsal / Other time' },
+					],
+				},
+				{
+					type: 'dropdown',
+					label: 'Time name',
+					id: 'timeName',
+					default: namedTimeChoices[0].id,
+					choices: namedTimeChoices,
+					allowCustom: true,
+					tooltip:
+						'Name of a Rehearsal or Other time in the plan, e.g. "Tech Call Time". Matched without regard to capitals. The earliest matching time in the block\'s plans on the same day is used.',
+					isVisible: (options) => options.anchor === 'named',
+				},
+				{
+					type: 'checkbox',
+					label: 'If the named time is missing, use the first service start',
+					id: 'fallbackToService',
+					default: true,
+					isVisible: (options) => options.anchor === 'named',
+				},
+				{
+					type: 'number',
+					label: 'Minutes before',
+					id: 'offsetMinutes',
+					default: 15,
+					min: 0,
+					max: 720,
+				},
+				activeOption,
+				catchUpOption,
+			],
+			callback: function (feedback) {
+				return self.isPreServiceActive(feedback.options)
+			},
+		}
+
+		feedbacks.postservice_trigger = {
+			type: 'boolean',
+			name: 'Post-Service Time Reached (last service of a block)',
+			description:
+				'Becomes true at a set time after the LAST service of each block of services (any Service Type). Use as a Trigger condition to run your post-service actions.',
+			defaultStyle: {
+				color: colorWhite,
+				bgcolor: combineRgb(0, 0, 153),
+			},
+			options: [
+				{
+					type: 'dropdown',
+					label: 'Measure from',
+					id: 'anchor',
+					default: 'planned',
+					choices: [
+						{ id: 'planned', label: 'Planned end of the last service' },
+						{ id: 'live', label: 'Actual end of the last service in LIVE' },
+					],
+				},
+				{
+					type: 'number',
+					label: 'Minutes after',
+					id: 'offsetMinutes',
+					default: 10,
+					min: 0,
+					max: 720,
+				},
+				{
+					type: 'number',
+					label: 'If never ended in LIVE, fire this many minutes after the planned end (0 = never)',
+					id: 'liveFallbackMinutes',
+					default: 60,
+					min: 0,
+					max: 720,
+					isVisible: (options) => options.anchor === 'live',
+				},
+				activeOption,
+				catchUpOption,
+			],
+			callback: function (feedback) {
+				return self.isPostServiceActive(feedback.options)
+			},
+		}
+
 		self.setFeedbackDefinitions(feedbacks)
 	},
 }
