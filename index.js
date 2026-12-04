@@ -94,6 +94,7 @@ class PCOLiveInstance extends InstanceBase {
 		this.planItemNoteCategories = [] //array of plan item note categories for the current service type
 
 		this.scheduledPeople = [] //array of people scheduled to the current plan being controlled
+		this.photoCache = new Map() // photo address -> { promise, expiresAt }
 
 		this.CHOICES_POSITIONS = [
 			{

@@ -83,6 +83,7 @@ Planning Center allows 100 requests per 20 seconds **per user**, shared with any
 - Re-reads plan notes (only when a note filter is in use, only for plans in the next 2 days) every 15 minutes around services, hourly otherwise.
 - **Stops polling** _Stop polling this many minutes after the controlled plan's block ends_ (config, default 30; 0 = never). Polling starts again the next time a plan is controlled or set for polling.
 - While polling, reads item note categories and team positions at most once a minute (the LIVE status is still read at the polling rate).
+- Caches people's photos by their web address, so a photo is downloaded and converted once, not on every poll. A changed photo in PCO has a new address and shows up right away; cached photos are re-downloaded every 12 hours.
 - On a button press, re-reads only the times of the plan it's about to use, and skips the take-control check when this connection already controls that plan. A typical press is 2 requests.
 - Watches PCO's rate-limit headers: when the shared limit is 70% used, polling and schedule refreshes pause until it drops. Button presses always go through. If PCO answers "too many requests", it waits the time PCO asks for (up to 30 seconds) and tries once more.
 

@@ -1055,6 +1055,11 @@ module.exports = {
 				const responses = await self.fetchPlansAllServiceTypes(10)
 				if (responses.every((r) => !r.response)) throw 'All plan requests failed.'
 				self.planStore.replaceFromResponses(responses, Date.now())
+
+				// Forget notes for plans that are no longer in the cache (nothing reads them)
+				for (const planId of self.noteCache.keys()) {
+					if (!self.planStore.get(planId)) self.noteCache.delete(planId)
+				}
 				self.rebuildSchedule()
 
 				// Update the "Named Time" dropdown if the list of rehearsal/other time names changed
@@ -1574,7 +1579,39 @@ module.exports = {
 		}
 	},
 
+	/* Returns a person's photo (base64 PNG). Photos are cached by their web address, so polling doesn't
+	   download and convert every photo again each time. A new photo in PCO gets a new address and is
+	   downloaded right away; cached photos are also re-downloaded after 12 hours, and a failed download
+	   is retried after 10 minutes. */
 	async getPersonPhoto(personPhotoUrl) {
+		let self = this
+		const now = Date.now()
+
+		const cached = self.photoCache.get(personPhotoUrl)
+		if (cached && now < cached.expiresAt) {
+			// Move to the end so the least recently used photos are dropped first
+			self.photoCache.delete(personPhotoUrl)
+			self.photoCache.set(personPhotoUrl, cached)
+			return cached.promise
+		}
+
+		// Store the promise itself so simultaneous requests for the same photo share one download
+		const entry = { promise: self.downloadPersonPhoto(personPhotoUrl), expiresAt: now + 12 * 60 * MINUTE }
+		self.photoCache.delete(personPhotoUrl)
+		self.photoCache.set(personPhotoUrl, entry)
+		entry.promise.then(function (result) {
+			if (result === null) entry.expiresAt = Math.min(entry.expiresAt, Date.now() + 10 * MINUTE)
+		})
+
+		while (self.photoCache.size > 200) {
+			self.photoCache.delete(self.photoCache.keys().next().value)
+		}
+
+		return entry.promise
+	},
+
+	/* Downloads a photo and converts it to base64 PNG. Resolves to null on failure. */
+	async downloadPersonPhoto(personPhotoUrl) {
 		let self = this
 		try {
 			const response = await fetch(personPhotoUrl)
