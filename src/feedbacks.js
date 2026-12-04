@@ -522,6 +522,49 @@ module.exports = {
 				'Off (recommended): the condition only becomes true if the fire time passes while Companion is running, so restarting Companion never runs the trigger twice, but a fire time missed while Companion was off is skipped. On: if Companion starts within the "Stay true for" window, the trigger runs late; it may run a second time if it had already run before the restart.',
 		}
 
+		// Which times form blocks: services (default), or rehearsals / other times (optionally only some names)
+		const timesOptions = [
+			{
+				type: 'dropdown',
+				label: 'Times to use',
+				id: 'timesKind',
+				default: 'service',
+				choices: [
+					{ id: 'service', label: 'Services' },
+					{ id: 'rehearsal', label: 'Rehearsals' },
+					{ id: 'other', label: 'Other times' },
+				],
+				tooltip:
+					'Which plan times are grouped into blocks. E.g. Rehearsals with "Band Rehearsal" and "Choir Rehearsal" fires once before the first and once after the last rehearsal of the night.',
+			},
+			{
+				type: 'multidropdown',
+				label: 'Only these names (leave empty for all)',
+				id: 'timeNames',
+				default: [],
+				choices: namedTimeChoices,
+				allowCustom: true,
+				tooltip: 'Names of the rehearsal / other times to use, matched without regard to capitals.',
+				isVisible: (options) => options.timesKind === 'rehearsal' || options.timesKind === 'other',
+			},
+			{
+				type: 'checkbox',
+				label: 'Use a different max gap between times in a block',
+				id: 'customGap',
+				default: false,
+				tooltip: 'Otherwise the connection setting "Max gap between services in the same block" is used.',
+			},
+			{
+				type: 'number',
+				label: 'Max gap between times in a block (minutes)',
+				id: 'gapMinutes',
+				default: 60,
+				min: 0,
+				max: 1440,
+				isVisible: (options) => !!options.customGap,
+			},
+		]
+
 		const triggerFilterOptions = filterOptionFields(
 			(self.currentState.internal.services_list || []).filter((s) => s.id && s.id !== ''),
 			self.PLAN_NOTE_CATEGORY_CHOICES || []
@@ -529,21 +572,22 @@ module.exports = {
 
 		feedbacks.preservice_trigger = {
 			type: 'boolean',
-			name: 'Pre-Service Time Reached (first service of a block)',
+			name: 'Pre-Service / Pre-Rehearsal Time Reached (first of a block)',
 			description:
-				'Becomes true at a set time before the FIRST service of each block of services (plans that pass the plan filter). Use as a Trigger condition to run your pre-service actions.',
+				'Becomes true at a set time before the FIRST service (or rehearsal / other time) of each block (plans that pass the plan filter). Use as a Trigger condition to run your pre-service or pre-rehearsal actions.',
 			defaultStyle: {
 				color: colorWhite,
 				bgcolor: combineRgb(0, 153, 0),
 			},
 			options: [
+				...timesOptions,
 				{
 					type: 'dropdown',
 					label: 'Measure from',
 					id: 'anchor',
 					default: 'service',
 					choices: [
-						{ id: 'service', label: 'Start of the first service' },
+						{ id: 'service', label: 'Start of the first time in the block' },
 						{ id: 'named', label: 'A named Rehearsal / Other time' },
 					],
 				},
@@ -560,7 +604,7 @@ module.exports = {
 				},
 				{
 					type: 'checkbox',
-					label: 'If the named time is missing, use the first service start',
+					label: 'If the named time is missing, use the start of the first time in the block',
 					id: 'fallbackToService',
 					default: true,
 					isVisible: (options) => options.anchor === 'named',
@@ -584,14 +628,15 @@ module.exports = {
 
 		feedbacks.postservice_trigger = {
 			type: 'boolean',
-			name: 'Post-Service Time Reached (last service of a block)',
+			name: 'Post-Service / Post-Rehearsal Time Reached (last of a block)',
 			description:
-				'Becomes true at a set time after the LAST service of each block of services (plans that pass the plan filter). Use as a Trigger condition to run your post-service actions.',
+				'Becomes true at a set time after the LAST service (or rehearsal / other time) of each block (plans that pass the plan filter). Use as a Trigger condition to run your post-service or post-rehearsal actions.',
 			defaultStyle: {
 				color: colorWhite,
 				bgcolor: combineRgb(0, 0, 153),
 			},
 			options: [
+				...timesOptions,
 				{
 					type: 'dropdown',
 					label: 'Measure from',
@@ -601,6 +646,9 @@ module.exports = {
 						{ id: 'planned', label: 'Planned end of the last service' },
 						{ id: 'live', label: 'Actual end of the last service in LIVE' },
 					],
+					tooltip: 'Rehearsals and other times are not timed in LIVE, so they always use their planned end.',
+					// LIVE only times services
+					isVisible: (options) => !options.timesKind || options.timesKind === 'service',
 				},
 				{
 					type: 'number',
@@ -617,7 +665,7 @@ module.exports = {
 					default: 60,
 					min: 0,
 					max: 720,
-					isVisible: (options) => options.anchor === 'live',
+					isVisible: (options) => options.anchor === 'live' && (!options.timesKind || options.timesKind === 'service'),
 				},
 				activeOption,
 				catchUpOption,

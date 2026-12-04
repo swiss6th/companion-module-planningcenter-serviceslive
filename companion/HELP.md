@@ -63,8 +63,17 @@ Tip: mark the exception rather than every normal plan. For example, _Service Loc
 
 Plans that are left out are removed before services are grouped into blocks, so they can't start, join or extend a block.
 
+#### Rehearsals and other times
 
-Two feedbacks can be used as **Trigger conditions** (Triggers → event _"On condition becoming true"_) to run a set of actions before and after your services:
+By default the conditions work on **service** times. Set _Times to use_ to **Rehearsals** or **Other times** to run actions around those instead, for example a Tuesday-night rehearsal that belongs to Sunday's plan. Optionally pick _Only these names_ (e.g. "Band Rehearsal" and "Choir Rehearsal"); leave it empty to use every rehearsal (or other time).
+
+- Times from every plan and Service Type that pass the plan filter are grouped into blocks with the same gap rule, so a Band Rehearsal at 7:30 PM (Contemporary) and a Choir Rehearsal at 8:40 PM (Traditional) on the same night form one block: one pre-rehearsal trigger before 7:30 and one post-rehearsal trigger after the Choir Rehearsal ends.
+- _Use a different max gap between times in a block_ overrides the connection's gap setting for that condition.
+- LIVE only times services, so the post condition always measures from the **planned end** of rehearsals and other times.
+- Use a separate pair of conditions (and triggers) for rehearsals; your service conditions are unaffected.
+
+
+Two feedbacks (_Pre-Service / Pre-Rehearsal Time Reached_ and _Post-Service / Post-Rehearsal Time Reached_) can be used as **Trigger conditions** (Triggers → event _"On condition becoming true"_) to run a set of actions before and after your services:
 
 - **Pre-Service Time Reached (first service of a block)**: true for a few minutes starting at a set time before the first service of each block. Measure from the start of the first service, or from a named Rehearsal / Other time in the plan (e.g. 15 minutes before "Tech Call Time").
 - **Post-Service Time Reached (last service of a block)**: true for a few minutes starting at a set time after the last service of each block. Measure from the planned end, or from when the service was actually ended in LIVE. When using LIVE, you can set a fallback so it still fires if nobody ends the service in LIVE.

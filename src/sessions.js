@@ -78,12 +78,13 @@ function parsePlans(responses) {
 	return plans
 }
 
-/** Distinct names of rehearsal / other times, for the dropdown. */
-function namedTimeChoices(plans) {
+/** Distinct names of rehearsal / other times, for the dropdowns. `kind` limits it to 'rehearsal' or 'other'. */
+function namedTimeChoices(plans, kind = null) {
 	const names = new Map()
 	for (const p of plans) {
 		for (const t of p.times) {
 			if (t.timeType === 'service' || !t.name) continue
+			if (kind && t.timeType !== kind) continue
 			const key = normName(t.name)
 			if (!names.has(key)) names.set(key, t.name.trim())
 		}
@@ -91,14 +92,36 @@ function namedTimeChoices(plans) {
 	return [...names.values()].sort((a, b) => a.localeCompare(b)).map((n) => ({ id: n, label: n }))
 }
 
-/** Group service times from all plans into sessions. */
-function buildSessions(plans, gapMinutes) {
+/**
+ * Which plan times make up blocks.
+ *   kind:  'service' (default) | 'rehearsal' | 'other'   (PCO's time types)
+ *   names: [] = every time of that kind; otherwise only times with these names (ignoring capitals)
+ */
+function timeSelector(options = {}) {
+	const kind = ['rehearsal', 'other'].includes(options.timesKind) ? options.timesKind : 'service'
+	const names =
+		kind === 'service'
+			? []
+			: (Array.isArray(options.timeNames) ? options.timeNames : options.timeNames ? [options.timeNames] : [])
+					.map(normName)
+					.filter((n) => n !== '')
+	return { kind, names }
+}
+
+/**
+ * Group times from all plans into sessions ("blocks"). By default service times; pass a
+ * selector (see timeSelector) to group rehearsal or other times instead.
+ * Each session's times are in `session.services` (named for the default case).
+ */
+function buildSessions(plans, gapMinutes, selector = { kind: 'service', names: [] }) {
 	const gapMs = (Number(gapMinutes) >= 0 ? Number(gapMinutes) : 120) * MINUTE
 
 	const services = []
 	for (const p of plans) {
 		for (const t of p.times) {
-			if (t.timeType === 'service') services.push({ ...t, plan: p })
+			if (t.timeType !== selector.kind) continue
+			if (selector.names.length > 0 && !selector.names.includes(normName(t.name))) continue
+			services.push({ ...t, plan: p })
 		}
 	}
 	services.sort((a, b) => a.startsAt - b.startsAt)
@@ -116,6 +139,7 @@ function buildSessions(plans, gapMinutes) {
 	}
 
 	for (const session of sessions) {
+		session.kind = selector.kind
 		session.plans = [...new Set(session.services.map((s) => s.plan))]
 		// The final service is the one that ends last (by plan)
 		session.lastService = session.services.reduce((a, b) => (b.endsAt >= a.endsAt ? b : a))
@@ -169,7 +193,8 @@ function preServiceFireTime(session, plans, options = {}) {
 function postServiceFireTime(session, now, options = {}) {
 	const offset = (Number(options.offsetMinutes) || 0) * MINUTE
 
-	if (options.anchor !== 'live') {
+	// LIVE only times services, so rehearsal / other blocks always use the planned end
+	if (options.anchor !== 'live' || (session.kind && session.kind !== 'service')) {
 		return session.plannedEnd + offset
 	}
 
@@ -254,6 +279,7 @@ function shouldStopPolling(sessions, planId, now, minutesAfter) {
 }
 
 module.exports = {
+	timeSelector,
 	blockBusyStart,
 	blockIsOver,
 	wantFrequentRefresh,

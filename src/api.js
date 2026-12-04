@@ -19,7 +19,10 @@ const {
 	currentOrNextSession,
 	wantFrequentRefresh,
 	shouldStopPolling,
+	timeSelector,
 } = require('./sessions')
+
+const SERVICE_TIMES = { kind: 'service', names: [] }
 
 module.exports = {
 	initPCOLive: function () {
@@ -1090,9 +1093,10 @@ module.exports = {
 	},
 
 	/* Blocks built from only the plans that pass `filter`. Cached until the plans, notes or filter change. */
-	filteredSchedule: function (filter) {
+	filteredSchedule: function (filter, selector = SERVICE_TIMES, gap = null) {
 		let self = this
-		const key = `${self.planStore.version}|${self.noteCacheVersion}|${self.config.sessionGap ?? 120}|${JSON.stringify(filter)}`
+		gap = gap ?? self.config.sessionGap ?? 120
+		const key = `${self.planStore.version}|${self.noteCacheVersion}|${gap}|${JSON.stringify(selector)}|${JSON.stringify(filter)}`
 		const cached = self.filteredScheduleCache.get(key)
 		if (cached) return cached
 
@@ -1102,12 +1106,12 @@ module.exports = {
 		const near = new Set(self.planStore.planIdsWithTimesBetween(now - 12 * 60 * MINUTE, now + 48 * 60 * MINUTE))
 		const result = {
 			plans,
-			sessions: buildSessions(plans, self.config.sessionGap ?? 120),
+			sessions: buildSessions(plans, gap, selector),
 			// Notes still loading for a plan that matters soon: don't decide anything yet
 			waitingForNotes: unknownPlanIds.some((id) => near.has(id)),
 		}
 
-		if (self.filteredScheduleCache.size > 20) self.filteredScheduleCache.clear()
+		if (self.filteredScheduleCache.size > 50) self.filteredScheduleCache.clear()
 		self.filteredScheduleCache.set(key, result)
 		return result
 	},
@@ -1157,15 +1161,16 @@ module.exports = {
 	/* Every minute near a block (from "scheduleBusyMinutesBefore" before it until it's over), every 15 minutes otherwise. */
 	maybeRefreshSchedule: function (now) {
 		let self = this
-		// Busy if a block is near for the connection's filter or for any filter a Pre/Post-Service condition used recently
+		// Busy if a block (of services, or of the rehearsals / other times a condition uses) is near, for the
+		// connection's filter or for any filter a Pre/Post condition used recently
 		const minutesBefore = self.config.scheduleBusyMinutesBefore ?? 120
-		const filters = [resolveFilter(self.config, {})]
+		const uses = [{ filter: resolveFilter(self.config, {}), selector: SERVICE_TIMES, gap: null }]
 		for (const [key, seen] of self.seenTriggerFilters) {
 			if (now - seen.at > 2 * 60 * MINUTE) self.seenTriggerFilters.delete(key)
-			else filters.push(seen.filter)
+			else uses.push(seen)
 		}
 		const busy = self.schedule
-			? filters.some((f) => wantFrequentRefresh(self.filteredSchedule(f).sessions, now, minutesBefore))
+			? uses.some((u) => wantFrequentRefresh(self.filteredSchedule(u.filter, u.selector, u.gap).sessions, now, minutesBefore))
 			: true
 		self.scheduleBusy = busy
 		const every = busy ? MINUTE : 15 * MINUTE
@@ -1182,13 +1187,17 @@ module.exports = {
 		let self = this
 		if (!self.schedule) return null
 		const filter = resolveFilter(self.config, options)
-		self.seenTriggerFilters.set(JSON.stringify(filter), { filter, at: Date.now() })
+		// Services, or the rehearsals / other times this condition groups into blocks
+		const selector = timeSelector(options)
+		const gap = options.customGap ? Number(options.gapMinutes) || 0 : null
+		const useKey = JSON.stringify([filter, selector, gap])
+		self.seenTriggerFilters.set(useKey, { filter, selector, gap, at: Date.now() })
 		if (filter.note) {
 			const first = self.noteFilterSeenAt === null
 			self.noteFilterSeenAt = Date.now()
 			if (first) setTimeout(() => self.prefetchNotes(), 0)
 		}
-		const fs = self.filteredSchedule(filter)
+		const fs = self.filteredSchedule(filter, selector, gap)
 		if (fs.waitingForNotes) {
 			setTimeout(() => self.prefetchNotes(), 0)
 			return 'wait'
