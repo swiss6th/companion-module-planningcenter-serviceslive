@@ -1,4 +1,5 @@
 const { InstanceStatus } = require('@companion-module/base')
+const { filterOptionFields } = require('./planfilter')
 
 module.exports = {
 	initActions() {
@@ -202,7 +203,7 @@ module.exports = {
 			},
 		}
 
-		// ---- Next plan across ALL service types ----
+		// ---- Next plan across all (or the selected) service types ----
 
 		const abandonOption = {
 			type: 'number',
@@ -215,37 +216,31 @@ module.exports = {
 				'A service that is still running in LIVE stays in control (even past the next service\'s start time) until this many minutes after its own scheduled end. After that, it is treated as forgotten and the next service is used instead.',
 		}
 
+		const serviceTypeChoices = (self.currentState.internal.services_list || []).filter((s) => s.id && s.id !== '')
+		const anyTypeOptions = [abandonOption, ...filterOptionFields(serviceTypeChoices, self.PLAN_NOTE_CATEGORY_CHOICES || [])]
+
+		const reportError = function (what, message) {
+			self.log('error', `Error ${what}: ${message}`)
+			self.updateStatus(InstanceStatus.UnknownError, String(message))
+		}
+
 		const controlNextPlanAnyServiceType = async function (event, direction) {
+			const what = { next: 'going to Next Item', previous: 'going to Previous Item', reset: 'resetting Live Times' }
 			try {
-				const choice = await self.getNextPlanAnyServiceType(direction, {
-					abandonMinutes: event.options.abandonMinutes,
-				})
-
-				self.lastServiceTypeId = choice.serviceTypeId
-				self.lastPlanId = choice.planId
-
-				self
-					.takeControl(choice.serviceTypeId, choice.planId)
-					.then(function () {
-						self.updateStatus(InstanceStatus.Ok)
-						self.controlLive(choice.serviceTypeId, choice.planId, direction)
-					})
-					.catch(function (message) {
-						const what = { next: 'going to Next Item', previous: 'going to Previous Item', reset: 'Resetting Live Times' }
-						self.log('error', `Error ${what[direction]}: ` + message)
-						self.updateStatus(InstanceStatus.UnknownError, message)
-					})
+				// 'reset' uses the same plan as 'next', so a service that already ended is never reset
+				const choice = await self.getNextPlanAnyServiceType(direction === 'previous' ? 'previous' : 'next', event.options)
+				await self.controlPlanWithControl(choice.serviceTypeId, choice.planId, direction)
+				self.updateStatus(InstanceStatus.Ok)
 			} catch (message) {
-				self.log('error', 'Error finding the next plan across all Service Types: ' + message)
-				self.updateStatus(InstanceStatus.UnknownError, String(message))
+				reportError(what[direction], message)
 			}
 		}
 
 		actions.nextitem_anyservicetype = {
 			name: 'Go to Next Item of Next Plan (Any Service Type)',
 			description:
-				'Advances the plan that is running in LIVE right now, or, if none is running, the next plan scheduled to start, across every Service Type loaded by this instance.',
-			options: [abandonOption],
+				'Advances the plan that is running in LIVE right now, or, if none is running, the next plan scheduled to start, across every Service Type that passes the plan filter.',
+			options: anyTypeOptions,
 			callback: async function (event) {
 				await controlNextPlanAnyServiceType(event, 'next')
 			},
@@ -255,41 +250,39 @@ module.exports = {
 			name: 'Go to Previous Item of Next Plan (Any Service Type)',
 			description:
 				'Goes back one item in the plan that is running in LIVE right now. If none is running, steps back into a service that ended within the last hour; otherwise uses the next plan scheduled to start.',
-			options: [abandonOption],
+			options: anyTypeOptions,
 			callback: async function (event) {
 				await controlNextPlanAnyServiceType(event, 'previous')
+			},
+		}
+
+		actions.resetLiveTimes_anyservicetype = {
+			name: 'Reset Live Times of Next Plan (Any Service Type)',
+			description:
+				'Resets the LIVE times of the plan that is running right now, or, if none is running, the next plan scheduled to start. A service that has already ended is never chosen, so its recorded times are kept.',
+			options: anyTypeOptions,
+			callback: async function (event) {
+				await controlNextPlanAnyServiceType(event, 'reset')
 			},
 		}
 
 		actions.takecontrol_anyservicetype = {
 			name: 'Take Control of Next Plan (Any Service Type)',
 			description:
-				'Takes control of the plan that is running in LIVE right now, or the next plan to start, across every Service Type, without advancing it.',
-			options: [abandonOption],
+				'Takes control of the plan that is running in LIVE right now, or the next plan to start, without advancing it.',
+			options: anyTypeOptions,
 			callback: async function (event) {
 				try {
-					const choice = await self.getNextPlanAnyServiceType('next', {
-						abandonMinutes: event.options.abandonMinutes,
-					})
-
+					const choice = await self.getNextPlanAnyServiceType('next', event.options)
+					await self.ensureControl(choice.serviceTypeId, choice.planId, true)
 					self.lastServiceTypeId = choice.serviceTypeId
 					self.lastPlanId = choice.planId
-
-					self
-						.takeControl(choice.serviceTypeId, choice.planId)
-						.then(function () {
-							self.updateStatus(InstanceStatus.Ok)
-							self.getTeamPositions()
-							self.checkVariables()
-							self.startInterval()
-						})
-						.catch(function (message) {
-							self.log('error', 'Error taking control: ' + message)
-							self.updateStatus(InstanceStatus.UnknownError, message)
-						})
+					self.updateStatus(InstanceStatus.Ok)
+					self.getTeamPositions()
+					self.checkVariables()
+					self.startInterval()
 				} catch (message) {
-					self.log('error', 'Error finding the next plan across all Service Types: ' + message)
-					self.updateStatus(InstanceStatus.UnknownError, String(message))
+					reportError('taking control', message)
 				}
 			},
 		}
@@ -298,58 +291,43 @@ module.exports = {
 			name: 'Release Control of Next Plan (Any Service Type)',
 			description:
 				'Releases control of the plan that is running in LIVE right now. If none is running, releases a service that ended within the last hour; otherwise the next plan scheduled to start.',
-			options: [abandonOption],
+			options: anyTypeOptions,
 			callback: async function (event) {
 				try {
 					// Uses the "previous" rules so a service that just ended is the one released.
-					const choice = await self.getNextPlanAnyServiceType('previous', {
-						abandonMinutes: event.options.abandonMinutes,
-					})
-
+					const choice = await self.getNextPlanAnyServiceType('previous', event.options)
+					if (self.controlledPlanKey === `${choice.serviceTypeId}/${choice.planId}`) {
+						self.controlledPlanKey = null
+					}
 					self
 						.releaseControl(choice.serviceTypeId, choice.planId)
 						.then(function () {
 							self.updateStatus(InstanceStatus.Ok)
 						})
 						.catch(function (message) {
-							self.log('error', 'Error releasing control: ' + message)
-							self.updateStatus(InstanceStatus.UnknownError, message)
+							reportError('releasing control', message)
 						})
 				} catch (message) {
-					self.log('error', 'Error finding the next plan across all Service Types: ' + message)
-					self.updateStatus(InstanceStatus.UnknownError, String(message))
+					reportError('releasing control', message)
 				}
-			},
-		}
-
-		actions.resetLiveTimes_anyservicetype = {
-			name: 'Reset Live Times of Next Plan (Any Service Type)',
-			description:
-				'Resets the LIVE times of the plan that is running right now, or, if none is running, the next plan scheduled to start. A service that has already ended is never chosen, so its recorded times are kept.',
-			options: [abandonOption],
-			callback: async function (event) {
-				await controlNextPlanAnyServiceType(event, 'reset')
 			},
 		}
 
 		actions.setPlanIdForPolling_anyservicetype = {
 			name: 'Set Plan for Polling to Next Plan (Any Service Type)',
 			description:
-				'Points the variables/feedbacks at the plan that is running now, or the next plan to start, across every Service Type, without advancing it.',
-			options: [abandonOption],
+				'Points the variables/feedbacks at the plan that is running now, or the next plan to start, without advancing it.',
+			options: anyTypeOptions,
 			callback: async function (event) {
 				try {
-					const choice = await self.getNextPlanAnyServiceType('next', {
-						abandonMinutes: event.options.abandonMinutes,
-					})
+					const choice = await self.getNextPlanAnyServiceType('next', event.options)
 					self.lastServiceTypeId = choice.serviceTypeId
 					self.lastPlanId = choice.planId
 					self.getTeamPositions()
 					self.checkVariables()
 					self.startInterval()
 				} catch (message) {
-					self.log('error', 'Error finding the next plan across all Service Types: ' + message)
-					self.updateStatus(InstanceStatus.UnknownError, String(message))
+					reportError('setting the plan for polling', message)
 				}
 			},
 		}
@@ -357,10 +335,12 @@ module.exports = {
 		actions.refresh_schedule = {
 			name: 'Refresh Service Schedule (Pre/Post-Service Triggers)',
 			description:
-				'Re-reads plans from PCO for the Pre-Service / Post-Service conditions now. This also happens automatically every minute.',
+				'Re-reads plans and plan notes from PCO now. This also happens automatically (every minute around services, every 15 minutes otherwise).',
 			options: [],
 			callback: async function () {
-				await self.refreshSchedule()
+				// Mark plan notes as stale so they're re-read (they stay usable until then)
+				for (const entry of self.noteCache.values()) entry.fetchedAt = 0
+				await self.refreshSchedule(true)
 			},
 		}
 

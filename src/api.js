@@ -7,6 +7,8 @@ const baseAPIUrl = 'https://api.planningcenteronline.com/services/v2'
 const { Jimp } = require('jimp')
 
 const { buildCandidates, selectPlan } = require('./nextplan')
+const { resolveFilter, filterResponses, describeFilter } = require('./planfilter')
+const { MINUTE } = require('./planstore')
 const {
 	parsePlans,
 	namedTimeChoices,
@@ -15,6 +17,8 @@ const {
 	postServiceFireTime,
 	activeSession,
 	currentOrNextSession,
+	wantFrequentRefresh,
+	shouldStopPolling,
 } = require('./sessions')
 
 module.exports = {
@@ -161,8 +165,10 @@ module.exports = {
 					})
 			}
 
-			// Service types are known now, so build the Pre/Post-Service schedule right away
-			self.refreshSchedule()
+			// Service types are known now: update the filter dropdowns and build the schedule right away
+			self.initFeedbacks()
+			self.loadPlanNoteCategories()
+			self.refreshSchedule(true)
 
 			self.updateStatus(InstanceStatus.Ok)
 		} catch (error) {
@@ -214,11 +220,45 @@ module.exports = {
 		}
 	},
 
+	/* Sends a request. Waits out a 429 (Retry-After up to 30 seconds) and tries once more. */
 	doRest: function (method, url, body) {
+		let self = this
+
+		const attempt = async (retry) => {
+			const wait = self.rateGuard ? self.rateGuard.waitMs(Date.now()) : 0
+			if (wait > 30 * 1000) {
+				throw `429: Planning Center rate limit reached; retry in ${Math.ceil(wait / 1000)}s`
+			}
+			if (wait > 0) {
+				await new Promise((r) => setTimeout(r, wait))
+			}
+			try {
+				return await self.doRestOnce(method, url, body)
+			} catch (err) {
+				if (err && err.rateLimited) {
+					self.log('warn', `Planning Center rate limit reached${retry ? '; waiting to retry' : ''}: ${method} ${url}`)
+					if (retry) return attempt(false)
+					throw err.message
+				}
+				throw err
+			}
+		}
+
+		return attempt(true)
+	},
+
+	doRestOnce: function (method, url, body) {
 		let self = this
 
 		return new Promise(function (resolve, reject) {
 			function handleResponse(err, result) {
+				if (self.rateGuard && result && result.response && result.response.headers) {
+					self.rateGuard.update(result.response.headers, result.response.statusCode, Date.now())
+				}
+				if (result && result.response && result.response.statusCode === 429) {
+					reject({ rateLimited: true, message: '429: ' + result.response.statusMessage })
+					return
+				}
 				if (
 					err === null &&
 					typeof result === 'object' &&
@@ -317,6 +357,9 @@ module.exports = {
 							self
 								.doRest('POST', toggle_url, {})
 								.then(function (result) {
+									if (result && result.data && result.data.links) {
+										self.currentState.internal.currentController = result.data.links.controller
+									}
 									resolve(result)
 								})
 								.catch(function (message) {
@@ -404,6 +447,21 @@ module.exports = {
 		let self = this
 
 		try {
+			self.controlLiveAsync(serviceTypeId, planId, direction).catch(function (message) {
+				self.log('error', 'Error Controlling LIVE: ' + message)
+				self.updateStatus(InstanceStatus.ConnectionFailure, message)
+			})
+		} catch (error) {
+			self.log('error', 'Error controlling plan: ' + error)
+			self.updateStatus(InstanceStatus.ConnectionFailure, 'Error controlling plan: ' + error)
+		}
+	},
+
+	/* Same as controlLive, but returns a promise that rejects on error. */
+	controlLiveAsync: function (serviceTypeId, planId, direction) {
+		let self = this
+
+		{
 			let baseUrl = `${baseAPIUrl}/service_types/${serviceTypeId}/plans/${planId}/live`
 
 			let url
@@ -421,22 +479,13 @@ module.exports = {
 					break
 			}
 
-			self
-				.doRest('POST', url, {})
-				.then(function (result) {
-					//plan was moved, let's process the results
-					self.lastServiceTypeId = serviceTypeId
-					self.lastPlanId = planId
-					self.processLiveData(result)
-					self.startInterval()
-				})
-				.catch(function (message) {
-					self.log('error', 'Error Controlling LIVE: ' + message)
-					self.updateStatus(InstanceStatus.ConnectionFailure, message)
-				})
-		} catch (error) {
-			self.log('error', 'Error controlling plan: ' + error)
-			self.updateStatus(InstanceStatus.ConnectionFailure, 'Error controlling plan: ' + error)
+			return self.doRest('POST', url, {}).then(function (result) {
+				//plan was moved, let's process the results
+				self.lastServiceTypeId = serviceTypeId
+				self.lastPlanId = planId
+				self.processLiveData(result)
+				self.startInterval()
+			})
 		}
 	},
 
@@ -707,6 +756,9 @@ module.exports = {
 			return Promise.reject('No Service Type Id set. Please select a service type first.')
 		}
 
+		self.slowData.categoriesServiceTypeId = self.lastServiceTypeId
+		self.slowData.categoriesAt = Date.now()
+
 		return new Promise(function (resolve, reject) {
 			self
 				.doRest(
@@ -813,22 +865,54 @@ module.exports = {
 		}
 	},
 
-	/* Finds the plan to control across ALL loaded service types (see src/nextplan.js for the rules).
+	/* ---- Plan cache shared by the "Any Service Type" actions and the Pre/Post-Service conditions ---- */
+
+	/* Finds the plan to control across the filtered service types (see src/nextplan.js for the rules).
+	   Uses the cached schedule, and re-reads the times of only the plan(s) it is about to pick.
 	   Resolves to { planId, serviceTypeId, label, reason }. */
 	getNextPlanAnyServiceType: async function (direction, options = {}) {
 		let self = this
 
-		const responses = await self.fetchPlansAllServiceTypes(5)
+		const filter = resolveFilter(self.config, options)
+		await self.ensureFreshPlanStore()
 
-		const candidates = buildCandidates(responses)
-		const choice = selectPlan(candidates, direction, Date.now(), options)
+		const freshTimes = new Set()
+		const checkedNotes = new Set()
+		let choice = null
 
-		if (!choice) {
-			throw 'No upcoming or in-progress plan found in any Service Type.'
+		for (let i = 0; i < 6; i++) {
+			const { responses, unknownPlanIds } = filterResponses(self.planStore.toResponses(), filter, self.noteCache, 'include')
+			choice = selectPlan(buildCandidates(responses), direction, Date.now(), options)
+			if (!choice) break
+
+			// Notes needed for the filter but not loaded yet: load them and pick again
+			if (unknownPlanIds.includes(choice.planId) && !checkedNotes.has(choice.planId)) {
+				checkedNotes.add(choice.planId)
+				await self.fetchPlanNotes(choice.planId)
+				continue
+			}
+
+			// Make sure we know whether this plan has started/ended in LIVE right now
+			if (!freshTimes.has(choice.planId)) {
+				freshTimes.add(choice.planId)
+				await self.fetchPlanTimes(choice.planId)
+				continue
+			}
+			break
 		}
 
-		self.log('info', `Next plan (any Service Type) for "${direction}": ${choice.label} [${choice.reason}]`)
+		if (!choice) {
+			throw `No upcoming or in-progress plan found (${describeFilter(filter, self.serviceTypeNames())}).`
+		}
+
+		self.log('info', `Plan for "${direction}": ${choice.label} [${choice.reason}]`)
 		return choice
+	},
+
+	serviceTypeNames: function () {
+		const names = {}
+		for (const st of this.currentState.internal.services_list || []) names[st.id] = st.label
+		return names
 	},
 
 	/* Gets plans (with plan_times) from yesterday onward for every loaded service type. */
@@ -863,50 +947,197 @@ module.exports = {
 		)
 	},
 
-	/* ---- Pre-Service / Post-Service trigger schedule ---- */
-
-	/* Re-reads plans from PCO and rebuilds the service blocks ("sessions"). */
-	refreshSchedule: async function () {
+	/* Full refresh if the cache is missing or more than 16 minutes old. */
+	ensureFreshPlanStore: async function () {
 		let self = this
-
-		if (self.scheduleRefreshing) return
-		self.scheduleRefreshing = true
-
-		try {
-			// Need every service in the next few days (and a running one from earlier today).
-			const responses = await self.fetchPlansAllServiceTypes(10)
-			const plans = parsePlans(responses)
-			const gap = self.config.sessionGap ?? 120
-
-			self.schedule = { plans, sessions: buildSessions(plans, gap), refreshedAt: Date.now() }
-
-			// Update the "Named Time" dropdown if the list of rehearsal/other time names changed
-			const choices = namedTimeChoices(plans)
-			if (JSON.stringify(choices) !== JSON.stringify(self.NAMED_TIME_CHOICES)) {
-				self.NAMED_TIME_CHOICES = choices
-				self.initFeedbacks()
-			}
-
-			self.updateScheduleState()
-		} catch (message) {
-			// Service types may simply not be loaded yet right after startup
-			if (self.config.verbose) {
-				self.log('debug', 'Could not refresh service schedule: ' + message)
-			}
-		} finally {
-			self.scheduleRefreshing = false
+		const age = self.planStore.refreshedAt === null ? Infinity : Date.now() - self.planStore.refreshedAt
+		if (age > 16 * MINUTE || self.planStore.plans.size === 0) {
+			await self.refreshSchedule(true)
+		}
+		if (self.planStore.refreshedAt === null) {
+			throw 'Could not load plans from Planning Center.'
 		}
 	},
 
-	/* Updates the session variables and re-checks the Pre/Post-Service feedbacks. */
-	updateScheduleState: function () {
+	/* Re-reads one plan's times (1 request). */
+	fetchPlanTimes: async function (planId) {
 		let self = this
+		const p = self.planStore.get(planId)
+		if (!p) return
+		try {
+			const result = await self.doRest(
+				'GET',
+				`${baseAPIUrl}/service_types/${p.serviceTypeId}/plans/${p.planId}/plan_times?per_page=100`,
+				{}
+			)
+			if (self.planStore.updatePlanTimes(planId, result)) {
+				self.rebuildSchedule()
+			}
+		} catch (message) {
+			self.log('warn', `Could not re-read times for plan ${planId}, using cached times: ${message}`)
+		}
+	},
+
+	/* Reads one plan's notes into the notes cache (1 request). */
+	fetchPlanNotes: async function (planId) {
+		let self = this
+		const p = self.planStore.get(planId)
+		if (!p) return
+		try {
+			const result = await self.doRest(
+				'GET',
+				`${baseAPIUrl}/service_types/${p.serviceTypeId}/plans/${p.planId}/notes?per_page=100`,
+				{}
+			)
+			const notes = (result.data || []).map((n) => ({
+				category: n.attributes?.category_name || '',
+				content: n.attributes?.content || '',
+			}))
+			self.noteCache.set(String(planId), { notes, fetchedAt: Date.now() })
+			self.noteCacheVersion++
+		} catch (message) {
+			self.log('warn', `Could not read notes for plan ${planId}: ${message}`)
+		}
+	},
+
+	/* Is a plan-note filter in use (connection default, or a condition/action that used one in the last 2 hours)? */
+	noteFilterInUse: function () {
+		let self = this
+		if (resolveFilter(self.config, {}).note) return true
+		return self.noteFilterSeenAt !== null && Date.now() - self.noteFilterSeenAt < 2 * 60 * MINUTE
+	},
+
+	/* Loads missing or stale notes for plans from 12 hours ago to 2 days ahead, in the service types a note
+	   filter applies to. Notes are re-read every 15 minutes around services, every hour otherwise. */
+	prefetchNotes: async function () {
+		let self = this
+		if (self.notesPrefetching || !self.noteFilterInUse()) return
+		self.notesPrefetching = true
+		try {
+			const now = Date.now()
+			const maxAge = (self.scheduleBusy ? 15 : 60) * MINUTE
+			const noteFilters = [resolveFilter(self.config, {}), ...[...self.seenTriggerFilters.values()].map((x) => x.filter)].filter(
+				(f) => f.note
+			)
+			const typeNeedsNotes = (st) =>
+				noteFilters.length === 0 || noteFilters.some((f) => f.serviceTypes === null || f.serviceTypes.includes(st))
+			const ids = self.planStore
+				.planIdsWithTimesBetween(now - 12 * 60 * MINUTE, now + 48 * 60 * MINUTE)
+				.filter((id) => typeNeedsNotes(self.planStore.get(id).serviceTypeId))
+			for (const id of ids) {
+				const cached = self.noteCache.get(id)
+				if (cached && now - cached.fetchedAt < maxAge) continue
+				if (self.rateGuard.isBusy(Date.now())) break // try again on the next refresh
+				await self.fetchPlanNotes(id)
+			}
+		} finally {
+			self.notesPrefetching = false
+		}
+		self.updateScheduleState(false)
+	},
+
+	/* ---- Pre-Service / Post-Service trigger schedule ---- */
+
+	/* Re-reads every loaded service type's plans from PCO (one request per service type). */
+	refreshSchedule: function (force = false) {
+		let self = this
+
+		if (self.scheduleRefreshPromise) return self.scheduleRefreshPromise
+		if (!force && self.rateGuard.isBusy(Date.now())) {
+			if (self.config.verbose) self.log('debug', 'Planning Center is busy; postponing schedule refresh.')
+			return Promise.resolve()
+		}
+
+		self.lastScheduleAttemptAt = Date.now()
+		self.scheduleRefreshPromise = (async () => {
+			try {
+				// Every service in the next few days (and a running one from earlier today).
+				const responses = await self.fetchPlansAllServiceTypes(10)
+				if (responses.every((r) => !r.response)) throw 'All plan requests failed.'
+				self.planStore.replaceFromResponses(responses, Date.now())
+				self.rebuildSchedule()
+
+				// Update the "Named Time" dropdown if the list of rehearsal/other time names changed
+				const choices = namedTimeChoices(self.schedule.plans)
+				if (JSON.stringify(choices) !== JSON.stringify(self.NAMED_TIME_CHOICES)) {
+					self.NAMED_TIME_CHOICES = choices
+					self.initFeedbacks()
+				}
+			} catch (message) {
+				// Service types may simply not be loaded yet right after startup
+				if (self.config.verbose) {
+					self.log('debug', 'Could not refresh service schedule: ' + message)
+				}
+			} finally {
+				self.scheduleRefreshPromise = null
+			}
+			self.prefetchNotes() // no-op unless a note filter is in use
+			self.updateScheduleState(false)
+		})()
+		return self.scheduleRefreshPromise
+	},
+
+	/* Rebuilds the unfiltered blocks from the plan cache (no requests). */
+	rebuildSchedule: function () {
+		let self = this
+		const plans = parsePlans(self.planStore.toResponses())
+		self.schedule = { plans, sessions: buildSessions(plans, self.config.sessionGap ?? 120) }
+	},
+
+	/* Blocks built from only the plans that pass `filter`. Cached until the plans, notes or filter change. */
+	filteredSchedule: function (filter) {
+		let self = this
+		const key = `${self.planStore.version}|${self.noteCacheVersion}|${self.config.sessionGap ?? 120}|${JSON.stringify(filter)}`
+		const cached = self.filteredScheduleCache.get(key)
+		if (cached) return cached
+
+		const { responses, unknownPlanIds } = filterResponses(self.planStore.toResponses(), filter, self.noteCache, 'exclude')
+		const plans = parsePlans(responses)
+		const now = Date.now()
+		const near = new Set(self.planStore.planIdsWithTimesBetween(now - 12 * 60 * MINUTE, now + 48 * 60 * MINUTE))
+		const result = {
+			plans,
+			sessions: buildSessions(plans, self.config.sessionGap ?? 120),
+			// Notes still loading for a plan that matters soon: don't decide anything yet
+			waitingForNotes: unknownPlanIds.some((id) => near.has(id)),
+		}
+
+		if (self.filteredScheduleCache.size > 20) self.filteredScheduleCache.clear()
+		self.filteredScheduleCache.set(key, result)
+		return result
+	},
+
+	/* Runs every 10 seconds: refresh the cache when due, stop polling after a block, update variables and conditions. */
+	updateScheduleState: function (allowRefresh = true) {
+		let self = this
+		const now = Date.now()
+
+		if (allowRefresh) self.maybeRefreshSchedule(now)
+
+		if (self.schedule && self.INTERVAL && self.lastPlanId) {
+			// Stop polling once the controlled plan's block is over (only if it wasn't already over when polling started).
+			// Blocks follow the connection's plan filter; a plan outside the filter uses the unfiltered blocks.
+			const stopAfter = self.config.pollingAutoStopMinutes ?? 30
+			const filtered = self.filteredSchedule(resolveFilter(self.config, {})).sessions
+			const sessions = filtered.some((s) => s.plans.some((p) => p.planId === String(self.lastPlanId)))
+				? filtered
+				: self.schedule.sessions
+			if (
+				shouldStopPolling(sessions, self.lastPlanId, now, stopAfter) &&
+				!shouldStopPolling(sessions, self.lastPlanId, self.pollingStartedAt || now, stopAfter)
+			) {
+				self.log('info', `Services are over; stopping polling of plan ${self.lastPlanId} to save API requests.`)
+				self.stopInterval()
+			}
+		}
 
 		const fmt = (ms) => (ms ? new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '')
 		const fmtDate = (ms) =>
 			ms ? new Date(ms).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) : ''
 
-		const session = currentOrNextSession(self.schedule?.sessions || [], Date.now())
+		// The block variables follow the connection's plan filter
+		const sessions = self.schedule ? self.filteredSchedule(resolveFilter(self.config, {})).sessions : []
+		const session = currentOrNextSession(sessions, now)
 		const dv = self.currentState.dynamicVariables
 		dv.session_name = session ? session.label : ''
 		dv.session_date = session ? fmtDate(session.firstStart) : ''
@@ -918,25 +1149,83 @@ module.exports = {
 		self.checkFeedbacks('preservice_trigger', 'postservice_trigger')
 	},
 
-	/* Called by the Pre-Service feedback */
-	isPreServiceActive: function (options) {
+	/* Every minute near a block (from "scheduleBusyMinutesBefore" before it until it's over), every 15 minutes otherwise. */
+	maybeRefreshSchedule: function (now) {
 		let self = this
-		if (!self.schedule) return false
-		const fireAt = (session) => preServiceFireTime(session, self.schedule.plans, options)
-		return (
-			activeSession(self.schedule.sessions, Date.now(), fireAt, options.activeMinutes, self.moduleStartedAt, options.catchUp) !== null
-		)
+		// Busy if a block is near for the connection's filter or for any filter a Pre/Post-Service condition used recently
+		const minutesBefore = self.config.scheduleBusyMinutesBefore ?? 120
+		const filters = [resolveFilter(self.config, {})]
+		for (const [key, seen] of self.seenTriggerFilters) {
+			if (now - seen.at > 2 * 60 * MINUTE) self.seenTriggerFilters.delete(key)
+			else filters.push(seen.filter)
+		}
+		const busy = self.schedule
+			? filters.some((f) => wantFrequentRefresh(self.filteredSchedule(f).sessions, now, minutesBefore))
+			: true
+		self.scheduleBusy = busy
+		const every = busy ? MINUTE : 15 * MINUTE
+		const last = Math.max(self.planStore.refreshedAt || 0, self.lastScheduleAttemptAt || 0)
+		// After a failed attempt, retry within a minute
+		const due = self.planStore.refreshedAt === null || self.lastScheduleAttemptAt > self.planStore.refreshedAt ? MINUTE : every
+		if (now - last >= due) {
+			self.refreshSchedule()
+		}
+	},
+
+	/* Shared by the Pre/Post-Service feedbacks */
+	triggerSchedule: function (options) {
+		let self = this
+		if (!self.schedule) return null
+		const filter = resolveFilter(self.config, options)
+		self.seenTriggerFilters.set(JSON.stringify(filter), { filter, at: Date.now() })
+		if (filter.note) {
+			const first = self.noteFilterSeenAt === null
+			self.noteFilterSeenAt = Date.now()
+			if (first) setTimeout(() => self.prefetchNotes(), 0)
+		}
+		const fs = self.filteredSchedule(filter)
+		if (fs.waitingForNotes) {
+			setTimeout(() => self.prefetchNotes(), 0)
+			return 'wait'
+		}
+		return fs
+	},
+
+	/* Runs a Pre/Post check. While notes are still loading, keeps the previous answer so the
+	   condition can't flip off and on (which would run a trigger twice). */
+	triggerResult: function (feedbackId, options, compute) {
+		let self = this
+		const fs = self.triggerSchedule(options)
+		let result
+		if (fs === 'wait') {
+			result = self.lastTriggerResults.get(feedbackId) ?? false
+		} else {
+			result = fs ? compute(fs) : false
+		}
+		if (feedbackId) self.lastTriggerResults.set(feedbackId, result)
+		return result
+	},
+
+	/* Called by the Pre-Service feedback */
+	isPreServiceActive: function (options, feedbackId) {
+		let self = this
+		return self.triggerResult(feedbackId, options, (fs) => {
+			const fireAt = (session) => preServiceFireTime(session, fs.plans, options)
+			return (
+				activeSession(fs.sessions, Date.now(), fireAt, options.activeMinutes, self.moduleStartedAt, options.catchUp) !==
+				null
+			)
+		})
 	},
 
 	/* Called by the Post-Service feedback */
-	isPostServiceActive: function (options) {
+	isPostServiceActive: function (options, feedbackId) {
 		let self = this
-		if (!self.schedule) return false
-		const now = Date.now()
-		const fireAt = (session) => postServiceFireTime(session, now, options)
-		return (
-			activeSession(self.schedule.sessions, now, fireAt, options.activeMinutes, self.moduleStartedAt, options.catchUp) !== null
-		)
+		return self.triggerResult(feedbackId, options, (fs) => {
+			const now = Date.now()
+			const fireAt = (session) => postServiceFireTime(session, now, options)
+			return activeSession(fs.sessions, now, fireAt, options.activeMinutes, self.moduleStartedAt, options.catchUp) !== null
+		})
 	},
 
 	startScheduleInterval: function () {
@@ -944,18 +1233,82 @@ module.exports = {
 		self.stopScheduleInterval()
 
 		self.refreshSchedule()
-		// Re-read PCO every minute (picks up plan changes and the LIVE end of a service)...
-		self.SCHEDULE_REFRESH_INTERVAL = setInterval(() => self.refreshSchedule(), 60 * 1000)
-		// ...and re-check the trigger conditions every 10 seconds
+		// Check the conditions every 10 seconds; this also refreshes the cache when it's due
 		self.SCHEDULE_CHECK_INTERVAL = setInterval(() => self.updateScheduleState(), 10 * 1000)
 	},
 
 	stopScheduleInterval: function () {
 		let self = this
-		clearInterval(self.SCHEDULE_REFRESH_INTERVAL)
 		clearInterval(self.SCHEDULE_CHECK_INTERVAL)
-		self.SCHEDULE_REFRESH_INTERVAL = null
 		self.SCHEDULE_CHECK_INTERVAL = null
+	},
+
+	/* Loads the plan note category names (for the filter dropdowns). One request per service type, at startup. */
+	loadPlanNoteCategories: async function () {
+		let self = this
+		const serviceTypes = (self.currentState.internal.services_list || []).filter((s) => s.id && s.id !== '')
+		const names = new Map()
+		for (const st of serviceTypes) {
+			try {
+				const result = await self.doRest('GET', `${baseAPIUrl}/service_types/${st.id}/plan_note_categories?per_page=100`, {})
+				for (const c of result.data || []) {
+					const name = (c.attributes?.name || '').trim()
+					if (name && !names.has(name.toLowerCase())) names.set(name.toLowerCase(), name)
+				}
+			} catch (message) {
+				self.log('warn', `Could not get plan note categories for ${st.label}: ${message}`)
+			}
+		}
+		const choices = [...names.values()].sort((a, b) => a.localeCompare(b)).map((n) => ({ id: n, label: n }))
+		if (JSON.stringify(choices) !== JSON.stringify(self.PLAN_NOTE_CATEGORY_CHOICES)) {
+			self.PLAN_NOTE_CATEGORY_CHOICES = choices
+			self.initActions()
+			self.initFeedbacks()
+		}
+	},
+
+	/* ---- Control helpers for the "Any Service Type" actions ---- */
+
+	/* Takes control of a plan if we don't already have it. Skips the check (0 requests) when we took control of
+	   this plan earlier, unless `force`. Unlike takeControl, this rejects on errors. */
+	ensureControl: async function (serviceTypeId, planId, force = false) {
+		let self = this
+		const key = `${serviceTypeId}/${planId}`
+		if (!force && self.controlledPlanKey === key && self.currentState.internal.currentController) {
+			return
+		}
+
+		const liveUrl = `${baseAPIUrl}/service_types/${serviceTypeId}/plans/${planId}/live`
+		const toggleUrl = liveUrl + '/toggle_control'
+
+		const live = await self.doRest('GET', liveUrl, {})
+		const controller = live?.data?.links?.controller ?? null
+
+		if (controller === null) {
+			const result = await self.doRest('POST', toggleUrl, {})
+			self.currentState.internal.currentController = result?.data?.links?.controller ?? null
+		} else if (controller !== self.currentState.internal.currentController) {
+			// Someone else has control: release it, then take it
+			await self.doRest('POST', toggleUrl, {})
+			const result = await self.doRest('POST', toggleUrl, {})
+			self.currentState.internal.currentController = result?.data?.links?.controller ?? null
+		}
+		self.controlledPlanKey = key
+	},
+
+	/* Next / previous / reset with control. If it fails (e.g. someone else took control in the meantime),
+	   checks control properly and tries once more. */
+	controlPlanWithControl: async function (serviceTypeId, planId, direction) {
+		let self = this
+		try {
+			await self.ensureControl(serviceTypeId, planId)
+			await self.controlLiveAsync(serviceTypeId, planId, direction)
+		} catch (message) {
+			self.log('debug', `First attempt failed (${message}); checking control and retrying.`)
+			self.controlledPlanKey = null
+			await self.ensureControl(serviceTypeId, planId, true)
+			await self.controlLiveAsync(serviceTypeId, planId, direction)
+		}
 	},
 
 	getServiceIdFromPlanId: function (planId) {
@@ -991,10 +1344,14 @@ module.exports = {
 		try {
 			if (self.config.polling == true) {
 				if (self.lastServiceTypeId && self.lastPlanId) {
+					self.pollingStartedAt = Date.now()
 					self.INTERVAL = setInterval(function () {
+						if (self.rateGuard.isBusy(Date.now())) {
+							if (self.config.verbose) self.log('debug', 'Planning Center is busy; skipping this poll.')
+							return
+						}
 						self.getCurrentLive()
-						self.getItemNoteCategories()
-						self.getTeamPositions()
+						self.refreshSlowLiveData(true)
 					}, self.config.pollingRate)
 				} else {
 					self.log(
@@ -1004,11 +1361,29 @@ module.exports = {
 				}
 			} else {
 				self.getCurrentLive()
-				self.getTeamPositions()
+				self.refreshSlowLiveData(false)
 			}
 		} catch (error) {
 			self.log('error', 'Error starting interval: ' + error)
 			self.updateStatus(InstanceStatus.ConnectionFailure, 'Error starting interval: ' + error)
+		}
+	},
+
+	/* Item note categories and team positions rarely change during a service: read them when the
+	   plan changes, otherwise at most once a minute. */
+	refreshSlowLiveData: function (includeCategories) {
+		let self = this
+		const now = Date.now()
+		if (
+			includeCategories &&
+			(self.slowData.categoriesServiceTypeId !== self.lastServiceTypeId || now - self.slowData.categoriesAt >= MINUTE)
+		) {
+			self.getItemNoteCategories().catch(function (message) {
+				self.log('warn', 'Error getting item note categories: ' + message)
+			})
+		}
+		if (self.slowData.teamPlanId !== self.lastPlanId || now - self.slowData.teamAt >= MINUTE) {
+			self.getTeamPositions()
 		}
 	},
 
@@ -1035,6 +1410,9 @@ module.exports = {
 
 			if (serviceTypeId && planId) {
 				let url = `${baseAPIUrl}/service_types/${serviceTypeId}/plans/${planId}/team_members?include=person,team&per_page=100`
+
+				self.slowData.teamPlanId = planId
+				self.slowData.teamAt = Date.now()
 
 				if (self.config.verbose) {
 					self.log('debug', 'Getting Team Positions data...')

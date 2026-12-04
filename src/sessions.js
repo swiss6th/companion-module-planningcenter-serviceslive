@@ -211,7 +211,53 @@ function currentOrNextSession(sessions, now) {
 	return sessions.find((s) => now < s.plannedEnd || stillRunning(s)) || null
 }
 
+/**
+ * When "busy" time starts for a block: `minutesBefore` before the earliest time of any kind
+ * (e.g. Tech Call Time, rehearsal) in the block's plans on the same day, or the first service
+ * if that is earlier.
+ */
+function blockBusyStart(session, minutesBefore) {
+	let earliest = session.firstStart
+	const windowStart = session.firstStart - 12 * 60 * MINUTE
+	for (const p of session.plans) {
+		for (const t of p.times) {
+			if (t.startsAt >= windowStart && t.startsAt < earliest) earliest = t.startsAt
+		}
+	}
+	return earliest - (Number(minutesBefore) || 0) * MINUTE
+}
+
+/**
+ * Is a block over? True once no service in it is running in LIVE and `graceMinutes` have passed
+ * since the later of its planned end and its actual LIVE end. A service left running in LIVE
+ * (never ended) counts as over 3 hours after the planned end.
+ */
+function blockIsOver(session, now, graceMinutes) {
+	const running = session.services.some((s) => s.liveStartsAt !== null && s.liveEndsAt === null)
+	if (running && now <= session.plannedEnd + 3 * 60 * MINUTE) return false
+	const lastLiveEnd = Math.max(0, ...session.services.map((s) => s.liveEndsAt || 0))
+	const endRef = Math.max(session.plannedEnd, lastLiveEnd)
+	return now > endRef + (Number(graceMinutes) || 0) * MINUTE
+}
+
+/** Should the schedule be refreshed every minute (true) or every 15 minutes (false)? */
+function wantFrequentRefresh(sessions, now, minutesBefore) {
+	return sessions.some((s) => now >= blockBusyStart(s, minutesBefore) && !blockIsOver(s, now, 15))
+}
+
+/** Should polling of `planId` stop? (`minutesAfter` 0 = never stop) */
+function shouldStopPolling(sessions, planId, now, minutesAfter) {
+	if (!(Number(minutesAfter) > 0)) return false
+	const session = sessions.find((s) => s.plans.some((p) => p.planId === String(planId)))
+	if (!session) return false // plan isn't a service we know about (e.g. no service times); leave it alone
+	return blockIsOver(session, now, minutesAfter)
+}
+
 module.exports = {
+	blockBusyStart,
+	blockIsOver,
+	wantFrequentRefresh,
+	shouldStopPolling,
 	parsePlans,
 	namedTimeChoices,
 	buildSessions,

@@ -1,7 +1,11 @@
 const { Regex } = require('@companion-module/base')
+const { filterConfigFields } = require('./planfilter')
 
 module.exports = {
 	getConfigFields() {
+		const serviceTypeChoices = (this.currentState?.internal?.services_list || []).filter((s) => s.id && s.id !== '')
+		const noteCategoryChoices = this.PLAN_NOTE_CATEGORY_CHOICES || []
+
 		return [
 			{
 				type: 'static-text',
@@ -94,7 +98,7 @@ module.exports = {
 				width: 12,
 				label: 'Pre-Service / Post-Service Triggers',
 				value:
-					'Services (from all Service Types) that are this close together are treated as one block, so the Pre-Service condition fires only before the first one and the Post-Service condition only after the last one.',
+					'Services (that pass the plan filter below) that are this close together are treated as one block, so the Pre-Service condition fires only before the first one and the Post-Service condition only after the last one.',
 			},
 			{
 				type: 'number',
@@ -106,6 +110,37 @@ module.exports = {
 				min: 0,
 				max: 1440,
 				default: 120,
+			},
+			...filterConfigFields(serviceTypeChoices, noteCategoryChoices),
+			{
+				type: 'static-text',
+				id: 'info_apiusage',
+				width: 12,
+				label: 'API Usage',
+				value:
+					'Planning Center allows 100 requests per 20 seconds per user, shared with any other scripts using the same user. This connection checks the schedule every minute only around services (every 15 minutes otherwise), stops polling after services end, and backs off when the shared limit is 70% used.',
+			},
+			{
+				type: 'number',
+				id: 'scheduleBusyMinutesBefore',
+				label: 'Check the schedule every minute starting this many minutes before a block',
+				tooltip:
+					'Measured from the earliest time in the block\'s plans that day (e.g. Tech Call Time), or the first service if earlier. Until then, the schedule is checked every 15 minutes.',
+				width: 6,
+				min: 15,
+				max: 720,
+				default: 120,
+			},
+			{
+				type: 'number',
+				id: 'pollingAutoStopMinutes',
+				label: 'Stop polling this many minutes after the controlled plan\'s block ends (0 = never)',
+				tooltip:
+					'Polling starts again the next time a plan is controlled or set for polling.',
+				width: 6,
+				min: 0,
+				max: 720,
+				default: 30,
 			},
 			{
 				type: 'checkbox',

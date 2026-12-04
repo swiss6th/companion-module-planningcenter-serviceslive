@@ -11,6 +11,7 @@ const actions = require('./src/actions')
 const variables = require('./src/variables')
 const feedbacks = require('./src/feedbacks')
 const presets = require('./src/presets')
+const { PlanStore, RateGuard } = require('./src/planstore')
 
 class PCOLiveInstance extends InstanceBase {
 	constructor(internal) {
@@ -67,11 +68,28 @@ class PCOLiveInstance extends InstanceBase {
 		this.INTERVAL = null
 		this.ITEM_TIME_REMAINING_INTERVAL = null
 
+		// Pre/Post-Service conditions only fire for fire times that pass after this moment, so
+		// restarting Companion never re-runs a trigger that already ran.
 		this.moduleStartedAt = Date.now()
-		this.schedule = null // service blocks used by the Pre/Post-Service trigger feedbacks
+
+		this.rateGuard = new RateGuard(0.7) // tracks PCO's shared 100-requests-per-20-seconds limit
+		this.planStore = new PlanStore() // cached plans + times from all service types
+		this.schedule = null // unfiltered blocks built from the cache
+		this.filteredScheduleCache = new Map() // blocks per filter
+		this.noteCache = new Map() // planId -> { notes, fetchedAt }
+		this.noteCacheVersion = 0
+		this.noteFilterSeenAt = null
+		this.seenTriggerFilters = new Map() // filters used by Pre/Post-Service conditions (for the refresh schedule)
+		this.lastTriggerResults = new Map() // feedback id -> last Pre/Post-Service answer
+		this.scheduleRefreshPromise = null
+		this.lastScheduleAttemptAt = 0
 		this.NAMED_TIME_CHOICES = [] // names of Rehearsal/Other times seen in plans
-		this.SCHEDULE_REFRESH_INTERVAL = null
+		this.PLAN_NOTE_CATEGORY_CHOICES = [] // plan note category names, for the filter dropdowns
 		this.SCHEDULE_CHECK_INTERVAL = null
+
+		this.controlledPlanKey = null // "serviceTypeId/planId" we last took control of
+		this.pollingStartedAt = null
+		this.slowData = { categoriesServiceTypeId: null, categoriesAt: 0, teamPlanId: null, teamAt: 0 }
 
 		this.planItemNoteCategories = [] //array of plan item note categories for the current service type
 
@@ -98,10 +116,7 @@ class PCOLiveInstance extends InstanceBase {
 
 	async configUpdated(config) {
 		this.config = config
-
-		// Pre/Post-Service conditions only fire for fire times that pass after this moment,
-		// so a restart (or config change) never re-runs a trigger that already ran.
-		this.moduleStartedAt = Date.now()
+		this.filteredScheduleCache.clear()
 
 		this.initActions()
 		this.initFeedbacks()

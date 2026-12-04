@@ -1,4 +1,5 @@
 const { combineRgb } = require('@companion-module/base')
+const { filterOptionFields } = require('./planfilter')
 
 const { graphics } = require('companion-module-utils')
 
@@ -521,11 +522,16 @@ module.exports = {
 				'Off (recommended): the condition only becomes true if the fire time passes while Companion is running, so restarting Companion never runs the trigger twice, but a fire time missed while Companion was off is skipped. On: if Companion starts within the "Stay true for" window, the trigger runs late; it may run a second time if it had already run before the restart.',
 		}
 
+		const triggerFilterOptions = filterOptionFields(
+			(self.currentState.internal.services_list || []).filter((s) => s.id && s.id !== ''),
+			self.PLAN_NOTE_CATEGORY_CHOICES || []
+		)
+
 		feedbacks.preservice_trigger = {
 			type: 'boolean',
 			name: 'Pre-Service Time Reached (first service of a block)',
 			description:
-				'Becomes true at a set time before the FIRST service of each block of services (any Service Type). Use as a Trigger condition to run your pre-service actions.',
+				'Becomes true at a set time before the FIRST service of each block of services (plans that pass the plan filter). Use as a Trigger condition to run your pre-service actions.',
 			defaultStyle: {
 				color: colorWhite,
 				bgcolor: combineRgb(0, 153, 0),
@@ -569,9 +575,10 @@ module.exports = {
 				},
 				activeOption,
 				catchUpOption,
+				...triggerFilterOptions,
 			],
 			callback: function (feedback) {
-				return self.isPreServiceActive(feedback.options)
+				return self.isPreServiceActive(feedback.options, feedback.id)
 			},
 		}
 
@@ -579,7 +586,7 @@ module.exports = {
 			type: 'boolean',
 			name: 'Post-Service Time Reached (last service of a block)',
 			description:
-				'Becomes true at a set time after the LAST service of each block of services (any Service Type). Use as a Trigger condition to run your post-service actions.',
+				'Becomes true at a set time after the LAST service of each block of services (plans that pass the plan filter). Use as a Trigger condition to run your post-service actions.',
 			defaultStyle: {
 				color: colorWhite,
 				bgcolor: combineRgb(0, 0, 153),
@@ -614,9 +621,10 @@ module.exports = {
 				},
 				activeOption,
 				catchUpOption,
+				...triggerFilterOptions,
 			],
 			callback: function (feedback) {
-				return self.isPostServiceActive(feedback.options)
+				return self.isPostServiceActive(feedback.options, feedback.id)
 			},
 		}
 
