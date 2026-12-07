@@ -46,11 +46,15 @@ Add an action to a button and choose the PCO Plan you wish to control.
 
 These look at the plans that pass the **plan filter** (see below) in the Service Types this instance has loaded (all of them, or only those in the Parent Folder / Service Type set in the config) and pick the plan to control automatically:
 
-1. If a service is running in LIVE right now (started but not yet advanced past its last item), that plan is used, even if it is running past the next service's start time. If more than one is running, the most recently started one is used.
+1. The plan this connection last advanced is used again while LIVE is still on one of its items (checked with one request per press). Otherwise, if a service is running in LIVE right now (started but not yet advanced past its last item), that plan is used, even if it is running past the next service's start time. If more than one is running, the most recently started one is used.
 2. For _Previous_ and _Release Control_ only: if nothing is running, a service that ended in the last hour is used, so you can step back into (or release) a service that just ended. _Reset Live Times_ never picks a service that has already ended, so its recorded times are safe.
 3. Otherwise, the plan with the next service time that hasn't started yet is used.
 
 Only **service** times count; rehearsal and other times are ignored. Always press _Next_ after the last item so the service is marked as ended in LIVE (this also records the last item's length). A service that is never ended is ignored once it is more than 60 minutes past its scheduled end (adjustable per action).
+
+**How "running" and "ended" are decided:** a service has started once LIVE records a start time, and has **ended only once PCO marks its times as recorded** (LIVE has gone past the last item). PCO's LIVE "end" time moves forward with every press, so on its own it does not mean the service is over.
+
+**Test runs:** LIVE times recorded more than 12 hours before a service's planned start (e.g. testing on Thursday with Sunday's plan) are ignored, so they never make the module skip that service. If a test run left LIVE at the end of the service, _Next_ can't restart it: the log will say so. Press _Reset Live Times of Next Plan (Any Service Type)_ once, or turn on **Automatically clear leftover test runs** in the connection settings (off by default, because it deletes LIVE times). After testing, it's still best to reset the plans you tested with.
 
 ### Plan Filter
 

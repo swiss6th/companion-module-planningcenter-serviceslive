@@ -7,8 +7,8 @@ const baseAPIUrl = 'https://api.planningcenteronline.com/services/v2'
 const { Jimp } = require('jimp')
 
 const { buildCandidates, selectPlan } = require('./nextplan')
-const { resolveFilter, filterResponses, describeFilter } = require('./planfilter')
-const { MINUTE } = require('./planstore')
+const { resolveFilter, filterResponses, describeFilter, planPasses } = require('./planfilter')
+const { MINUTE, liveTimes } = require('./planstore')
 const {
 	parsePlans,
 	namedTimeChoices,
@@ -254,7 +254,17 @@ module.exports = {
 		let self = this
 
 		return new Promise(function (resolve, reject) {
+			// Runs inside network callbacks: anything thrown here would crash the connection's process,
+			// so every error becomes a rejected request instead.
 			function handleResponse(err, result) {
+				try {
+					handleResponseUnsafe(err, result)
+				} catch (error) {
+					reject('Bad response from Planning Center: ' + (error && error.message ? error.message : error))
+				}
+			}
+
+			function handleResponseUnsafe(err, result) {
 				if (self.rateGuard && result && result.response && result.response.headers) {
 					self.rateGuard.update(result.response.headers, result.response.statusCode, Date.now())
 				}
@@ -270,6 +280,13 @@ module.exports = {
 					// A successful response
 
 					let objJson = {}
+
+					// node-rest-client passes undefined data when a compressed response is corrupted
+					// (e.g. cut off by a network hiccup)
+					if (result.data === undefined || result.data === null) {
+						reject('Empty or corrupted response from Planning Center.')
+						return
+					}
 
 					if (result.data.length > 0) {
 						try {
@@ -314,6 +331,10 @@ module.exports = {
 				}
 
 				let client = new Client(options_auth)
+				// node-rest-client re-emits parser errors on the client; without a listener they crash the process
+				client.on('error', function (error) {
+					handleResponse(true, { error: error && error.code ? error : { code: 'ERROR', message: String(error) } })
+				})
 
 				switch (method) {
 					case 'POST':
@@ -879,6 +900,13 @@ module.exports = {
 		const filter = resolveFilter(self.config, options)
 		await self.ensureFreshPlanStore()
 
+		// Keep following the plan this connection last advanced while LIVE is still on one of its items
+		const sticky = await self.stickyPlanIfStillRunning(filter, options)
+		if (sticky) {
+			self.log('info', `Plan for "${direction}": ${sticky.label} [${sticky.reason}]`)
+			return sticky
+		}
+
 		const freshTimes = new Set()
 		const checkedNotes = new Set()
 		let choice = null
@@ -910,6 +938,68 @@ module.exports = {
 
 		self.log('info', `Plan for "${direction}": ${choice.label} [${choice.reason}]`)
 		return choice
+	},
+
+	/* The plan this connection last advanced, if LIVE is still on one of its items (1 request).
+	   Only within 6 hours of that press, and not once it's past its scheduled end + abandonMinutes. */
+	stickyPlanIfStillRunning: async function (filter, options = {}) {
+		let self = this
+		const last = self.lastAnyTypePlan
+		const now = Date.now()
+		if (!last || now - last.at > 6 * 60 * MINUTE) return null
+
+		const p = self.planStore.get(last.planId)
+		if (!p) return null
+		let passes = planPasses(p, filter, self.noteCache)
+		if (passes === 'unknown') {
+			await self.fetchPlanNotes(p.planId) // notes needed for this filter
+			passes = planPasses(p, filter, self.noteCache)
+		}
+		if (passes !== 'yes') return null
+
+		const serviceEnds = p.times
+			.filter((t) => String(t.attributes?.time_type).toLowerCase() === 'service')
+			.map((t) => new Date(t.attributes?.ends_at).getTime())
+			.filter((x) => !Number.isNaN(x))
+		const abandonMs = (options.abandonMinutes ?? 60) * MINUTE
+		if (serviceEnds.length > 0 && now > Math.max(...serviceEnds) + abandonMs) return null
+
+		try {
+			const live = await self.doRest(
+				'GET',
+				`${baseAPIUrl}/service_types/${p.serviceTypeId}/plans/${p.planId}/live?include=current_item_time`,
+				{}
+			)
+			if (!live?.data?.relationships?.current_item_time?.data) return null // not started, or finished
+		} catch (message) {
+			self.log('warn', `Could not check LIVE for plan ${p.planId}: ${message}`)
+			return null
+		}
+
+		return {
+			planId: p.planId,
+			serviceTypeId: p.serviceTypeId,
+			label: `${p.serviceTypeName} - ${p.plan.attributes?.dates || p.plan.attributes?.title || ''} (${p.planId})`,
+			reason: 'still on an item in LIVE',
+		}
+	},
+
+	/* Live times on a plan's service times that were recorded more than 12 hours before the planned
+	   start (leftovers from a test run). Returns the earliest such time (ms) or null. */
+	staleTestRunAt: function (planId) {
+		let self = this
+		const p = self.planStore.get(planId)
+		if (!p) return null
+		let found = null
+		for (const t of p.times) {
+			const a = t.attributes || {}
+			if (String(a.time_type).toLowerCase() !== 'service' || !a.live_starts_at) continue
+			if (liveTimes(a).liveStartsAt === null) {
+				const ms = new Date(a.live_starts_at).getTime()
+				if (found === null || ms < found) found = ms
+			}
+		}
+		return found
 	},
 
 	serviceTypeNames: function () {
@@ -1457,14 +1547,17 @@ module.exports = {
 			const positionCounters = {} // now keyed by team and position
 
 			// Process each person from the result data
-			data.forEach((person) => {
-				const personId = person.relationships.person.data.id
-				const personName = person.attributes.name
-				const teamId = person.relationships.team.data.id
-				const team = included.find((res) => res.type === 'Team' && res.id === teamId)
-				const teamName = team?.attributes.name || ''
+			const people = Array.isArray(data) ? data : []
+			people.forEach((person) => {
+				// Skip entries without a person (e.g. an unfilled position)
+				const personId = person.relationships?.person?.data?.id
+				if (!personId) return
+				const personName = person.attributes?.name || ''
+				const teamId = person.relationships?.team?.data?.id || ''
+				const team = (included || []).find((res) => res.type === 'Team' && res.id === teamId)
+				const teamName = team?.attributes?.name || ''
 				const teamNameId = teamName.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
-				const positionName = person.attributes.team_position_name
+				const positionName = person.attributes?.team_position_name || ''
 				const positionNameId = positionName.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
 
 				// Create a composite key that includes both team and position
@@ -1574,7 +1667,8 @@ module.exports = {
 					label: team,
 				}))
 				newChoicesTeams.sort((a, b) => a.label.localeCompare(b.label))
-				self.CHOICES_TEAMS = newChoicesTeams
+				self.CHOICES_TEAMS =
+					newChoicesTeams.length > 0 ? newChoicesTeams : [{ id: 'scheduled_no_teams', label: 'No teams scheduled' }]
 
 				self.initVariables()
 				self.initFeedbacks()

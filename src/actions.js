@@ -229,7 +229,31 @@ module.exports = {
 			try {
 				// 'reset' uses the same plan as 'next', so a service that already ended is never reset
 				const choice = await self.getNextPlanAnyServiceType(direction === 'previous' ? 'previous' : 'next', event.options)
+
+				// A leftover test run (LIVE times recorded long before the planned start) can leave LIVE
+				// at the end of the service, so Next would do nothing. Clear it if allowed, otherwise say so.
+				const staleAt = direction === 'reset' ? null : self.staleTestRunAt(choice.planId)
+				if (staleAt !== null) {
+					const when = new Date(staleAt).toLocaleString()
+					if (self.config.clearStaleTestRuns) {
+						self.log('info', `Clearing LIVE times left by a test run on ${when} from ${choice.label} before starting it.`)
+						await self.controlPlanWithControl(choice.serviceTypeId, choice.planId, 'reset')
+						await self.fetchPlanTimes(choice.planId)
+					} else {
+						self.log(
+							'warn',
+							`${choice.label} still has LIVE times from a test run on ${when}. If it doesn't start at the first item, ` +
+								'press "Reset Live Times of Next Plan (Any Service Type)" once, or turn on "Automatically clear leftover test runs" in the connection settings.'
+						)
+					}
+				}
+
 				await self.controlPlanWithControl(choice.serviceTypeId, choice.planId, direction)
+				if (direction === 'reset') {
+					if (self.lastAnyTypePlan && self.lastAnyTypePlan.planId === choice.planId) self.lastAnyTypePlan = null
+				} else {
+					self.lastAnyTypePlan = { planId: choice.planId, serviceTypeId: choice.serviceTypeId, at: Date.now() }
+				}
 				self.updateStatus(InstanceStatus.Ok)
 			} catch (message) {
 				reportError(what[direction], message)

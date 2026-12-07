@@ -15,6 +15,8 @@
 //   3. Otherwise, the plan with the earliest service time that has not been started yet and
 //      whose scheduled end hasn't passed wins (i.e. the next service to start).
 
+const { liveTimes } = require('./planstore')
+
 const DEFAULT_ABANDON_MINUTES = 60
 const DEFAULT_RECENT_END_MINUTES = 60
 
@@ -50,8 +52,7 @@ function buildCandidates(responses) {
 					timeType: String(t.attributes?.time_type ?? '').toLowerCase(),
 					startsAt: toMs(t.attributes?.starts_at),
 					endsAt: toMs(t.attributes?.ends_at),
-					liveStartsAt: toMs(t.attributes?.live_starts_at),
-					liveEndsAt: toMs(t.attributes?.live_ends_at),
+					...liveTimes(t.attributes),
 				}))
 				.filter((t) => t.startsAt !== null)
 

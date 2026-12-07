@@ -87,6 +87,7 @@ class PCOLiveInstance extends InstanceBase {
 		this.PLAN_NOTE_CATEGORY_CHOICES = [] // plan note category names, for the filter dropdowns
 		this.SCHEDULE_CHECK_INTERVAL = null
 
+		this.lastAnyTypePlan = null // { planId, serviceTypeId, at } last plan advanced by an Any Service Type action
 		this.controlledPlanKey = null // "serviceTypeId/planId" we last took control of
 		this.pollingStartedAt = null
 		this.slowData = { categoriesServiceTypeId: null, categoriesAt: 0, teamPlanId: null, teamAt: 0 }

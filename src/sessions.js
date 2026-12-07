@@ -12,6 +12,8 @@
 // window starting at its fire time, so a Companion trigger set to run "when the condition
 // becomes true" runs exactly once per session.
 
+const { liveTimes } = require('./planstore')
+
 const MINUTE = 60 * 1000
 
 function toMs(value) {
@@ -59,8 +61,7 @@ function parsePlans(responses) {
 						timeType: String(t.attributes?.time_type ?? '').toLowerCase(),
 						startsAt,
 						endsAt,
-						liveStartsAt: toMs(t.attributes?.live_starts_at),
-						liveEndsAt: toMs(t.attributes?.live_ends_at),
+						...liveTimes(t.attributes),
 					}
 				})
 				.filter((t) => t.startsAt !== null)

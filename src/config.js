@@ -144,6 +144,15 @@ module.exports = {
 			},
 			{
 				type: 'checkbox',
+				id: 'clearStaleTestRuns',
+				label: 'Automatically clear leftover test runs',
+				tooltip:
+					'When an "Any Service Type" Next/Previous picks a plan whose service has LIVE times recorded more than 12 hours before its planned start (e.g. a midweek test), reset those LIVE times first so the service starts from the beginning. Off: the module only logs a warning.',
+				width: 6,
+				default: false,
+			},
+			{
+				type: 'checkbox',
 				id: 'verbose',
 				label: 'Enable Verbose Logging',
 				default: false,

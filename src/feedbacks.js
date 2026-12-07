@@ -103,7 +103,7 @@ module.exports = {
 					type: 'dropdown',
 					label: 'Person',
 					id: 'person',
-					default: self.CHOICES_POSITIONS[0].id,
+					default: self.CHOICES_POSITIONS[0]?.id ?? '',
 					choices: self.CHOICES_POSITIONS,
 				},
 				{
@@ -141,7 +141,7 @@ module.exports = {
 					type: 'dropdown',
 					label: 'Position',
 					id: 'position',
-					default: self.CHOICES_POSITIONS[0].id,
+					default: self.CHOICES_POSITIONS[0]?.id ?? '',
 					choices: self.CHOICES_POSITIONS,
 				},
 			],
@@ -187,7 +187,7 @@ module.exports = {
 					type: 'dropdown',
 					label: 'Position',
 					id: 'position',
-					default: self.CHOICES_POSITIONS[0].id,
+					default: self.CHOICES_POSITIONS[0]?.id ?? '',
 					choices: self.CHOICES_POSITIONS,
 				},
 				{
@@ -336,7 +336,7 @@ module.exports = {
 					type: 'dropdown',
 					label: 'Team',
 					id: 'team',
-					default: self.CHOICES_TEAMS[0].id,
+					default: self.CHOICES_TEAMS[0]?.id ?? '',
 					choices: self.CHOICES_TEAMS,
 				},
 				{
@@ -374,7 +374,7 @@ module.exports = {
 					type: 'dropdown',
 					label: 'Team',
 					id: 'team',
-					default: self.CHOICES_TEAMS[0].id,
+					default: self.CHOICES_TEAMS[0]?.id ?? '',
 					choices: self.CHOICES_TEAMS,
 				},
 				{
@@ -446,7 +446,7 @@ module.exports = {
 					type: 'dropdown',
 					label: 'Team',
 					id: 'team',
-					default: self.CHOICES_TEAMS[0].id,
+					default: self.CHOICES_TEAMS[0]?.id ?? '',
 					choices: self.CHOICES_TEAMS,
 				},
 				{

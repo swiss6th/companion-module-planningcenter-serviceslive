@@ -7,6 +7,42 @@
 
 const MINUTE = 60 * 1000
 
+function toMs(value) {
+	if (!value) return null
+	const ms = new Date(value).getTime()
+	return Number.isNaN(ms) ? null : ms
+}
+
+// Live times recorded more than this long before a service's planned start are leftovers
+// from testing (e.g. a Thursday test run on Sunday's plan) and are ignored.
+const STALE_LIVE_MS = 12 * 60 * MINUTE
+
+/**
+ * When a plan time actually started / ended in Services LIVE, from its PCO attributes.
+ *
+ * PCO's live_ends_at is NOT "the service ended": it is filled in from the first press and moves
+ * forward with every press. A service has only ended once `recorded` is true (LIVE has gone past
+ * the last item). So:
+ *   not started: liveStartsAt null
+ *   running:     liveStartsAt set, liveEndsAt null
+ *   ended:       both set (liveEndsAt = the actual end)
+ */
+function liveTimes(attributes = {}) {
+	const startsAt = toMs(attributes.starts_at)
+	let liveStartsAt = toMs(attributes.live_starts_at)
+	let liveEndsAt = null
+
+	if (attributes.recorded === true) {
+		liveEndsAt = toMs(attributes.live_ends_at) ?? toMs(attributes.updated_at) ?? liveStartsAt ?? startsAt
+		if (liveStartsAt === null) liveStartsAt = liveEndsAt
+	}
+
+	if (liveStartsAt !== null && startsAt !== null && liveStartsAt < startsAt - STALE_LIVE_MS) {
+		return { liveStartsAt: null, liveEndsAt: null }
+	}
+	return { liveStartsAt, liveEndsAt }
+}
+
 class PlanStore {
 	constructor() {
 		this.plans = new Map() // planId -> { planId, serviceTypeId, serviceTypeName, plan (raw), times (raw PlanTime[]) }
@@ -145,4 +181,4 @@ class RateGuard {
 	}
 }
 
-module.exports = { PlanStore, RateGuard, MINUTE }
+module.exports = { PlanStore, RateGuard, MINUTE, liveTimes, STALE_LIVE_MS }
