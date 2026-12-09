@@ -105,26 +105,21 @@ In testing, a typical Sunday used about 9 requests per 20 seconds while polling 
 **Available Variables:**
 
 - Organization Name
-
 - Plan Title
 - Plan Series
 - Plan Index (Current Item Location in overall Plan)
 - Plan Length (Total Items in Plan)
-
 - Plan Current Item
 - Plan Current Item Time Length
 - Plan Current Item Time Started
 - Plan Current Item Time Remaining
 - Plan Current Item Time Should Finish
 - Plan Current Item Key
-
 - Plan Next Item
 - Plan Next Item Time Length
 - Plan Next Item Key
-
 - Last Controlled Service Type ID
 - Last Controlled Service Type Name
 - Last Controlled Plan ID
 - Last Controlled Plan Name
-
 - Service Block (current or next): Plans, Date, First Service Start, Last Service Planned End, Number of Services
